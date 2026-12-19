@@ -96,7 +96,13 @@ export default function App() {
 
     const unlistenTopo = listen<ScreenNode[]>("topology-updated", (event) => {
       if (Array.isArray(event.payload) && event.payload.length > 0) {
-        setNodes(event.payload);
+        setNodes((prev) => {
+          const selfId = prev.find((n) => n.isSelf)?.id;
+          return event.payload.map((n) => ({
+            ...n,
+            isSelf: selfId ? n.id === selfId : n.isSelf,
+          }));
+        });
         showToast("Ekran yerleşimi güncellendi");
       }
     });
@@ -187,8 +193,8 @@ export default function App() {
     : "Algılanıyor...";
 
   return (
-    <div className="h-screen w-screen p-2 bg-transparent">
-      <div className="glass-panel rounded-2xl h-full w-full flex flex-col overflow-hidden shadow-glass">
+    <div className="h-screen w-screen bg-transparent overflow-hidden">
+      <div className="glass-panel rounded-2xl h-full w-full flex flex-col overflow-hidden">
         <TitleBar
           activeTab={activeTab}
           onTabChange={setActiveTab}

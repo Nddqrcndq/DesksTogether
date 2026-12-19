@@ -2,16 +2,57 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { RemoteCursor } from "./types";
 
+interface TrackedCursor extends RemoteCursor {
+  lastSeen: number;
+}
+
+const STALE_MS = 2500;
+
 export default function Overlay() {
-  const [cursors, setCursors] = useState<Record<string, RemoteCursor>>({});
+  const [cursors, setCursors] = useState<Record<string, TrackedCursor>>({});
 
   useEffect(() => {
-    const unlistenPromise = listen<RemoteCursor>("remote-cursor", (event) => {
+    const unlistenMove = listen<RemoteCursor>("remote-cursor", (event) => {
       const c = event.payload;
-      setCursors((prev) => ({ ...prev, [c.node_id]: c }));
+      setCursors((prev) => ({
+        ...prev,
+        [c.node_id]: { ...c, lastSeen: Date.now() },
+      }));
     });
+
+    const unlistenClear = listen<string | null>("remote-cursor-clear", (event) => {
+      const targetId = event.payload;
+      if (!targetId) {
+        setCursors({});
+      } else {
+        setCursors((prev) => {
+          const next = { ...prev };
+          delete next[targetId];
+          return next;
+        });
+      }
+    });
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setCursors((prev) => {
+        let changed = false;
+        const next: Record<string, TrackedCursor> = {};
+        for (const [id, cur] of Object.entries(prev)) {
+          if (now - cur.lastSeen < STALE_MS) {
+            next[id] = cur;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, 500);
+
     return () => {
-      unlistenPromise.then((fn) => fn());
+      unlistenMove.then((fn) => fn());
+      unlistenClear.then((fn) => fn());
+      window.clearInterval(timer);
     };
   }, []);
 

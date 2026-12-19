@@ -3,7 +3,7 @@ pub mod platform;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 
 use crate::net::discovery;
@@ -80,9 +80,21 @@ async fn start_room(
 }
 
 #[tauri::command]
-fn stop_room(state: State<'_, AppState>) {
+fn stop_room(app: AppHandle, state: State<'_, AppState>) {
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
+    let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
+}
+
+#[tauri::command]
+fn exit_app(app: AppHandle, state: State<'_, AppState>) {
+    state.room_active.store(false, Ordering::Relaxed);
+    state.stream_running.store(false, Ordering::Relaxed);
+    let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.close();
+    }
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -185,9 +197,25 @@ pub fn run() {
         })
         .setup(|app| {
             if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.set_decorations(false);
+                let _ = overlay.set_always_on_top(true);
                 if let Err(err) = overlay.set_ignore_cursor_events(true) {
                     log::warn!("Overlay click-through ayarlanamadı: {}", err);
                 }
+                let _ = overlay.show();
+            }
+            if let Some(main_win) = app.get_webview_window("main") {
+                main_win.on_window_event({
+                    let handle = app.handle().clone();
+                    move |event| {
+                        if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                            if let Some(ov) = handle.get_webview_window("overlay") {
+                                let _ = ov.close();
+                            }
+                            handle.exit(0);
+                        }
+                    }
+                });
             }
             Ok(())
         })
@@ -196,6 +224,7 @@ pub fn run() {
             get_local_device_info,
             start_room,
             stop_room,
+            exit_app,
             start_mdns_service,
             start_cursor_stream,
             stop_cursor_stream,
