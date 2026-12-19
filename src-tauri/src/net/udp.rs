@@ -1,0 +1,127 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+use tokio::net::UdpSocket;
+
+use crate::net::protocol::{CursorPacket, PointerEvent, RemoteCursorPayload, PROTOCOL_VERSION};
+use crate::platform::InputBackend;
+
+static SEQ_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+pub async fn start_udp_listener(
+    app: AppHandle,
+    backend: Arc<dyn InputBackend>,
+    port: u16,
+    active_flag: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let bind_addr = format!("0.0.0.0:{}", port);
+    let socket = UdpSocket::bind(&bind_addr)
+        .await
+        .map_err(|e| format!("UDP bind hatası ({}): {}", bind_addr, e))?;
+
+    tokio::spawn(async move {
+        let mut buf = [0u8; 2048];
+        while active_flag.load(Ordering::Relaxed) {
+            match tokio::time::timeout(Duration::from_millis(250), socket.recv_from(&mut buf)).await {
+                Ok(Ok((len, _peer))) => {
+                    if let Ok(packet) = bincode::deserialize::<CursorPacket>(&buf[..len]) {
+                        if packet.version != PROTOCOL_VERSION {
+                            continue;
+                        }
+                        match packet.event {
+                            PointerEvent::Move { x, y } => {
+                                let payload = RemoteCursorPayload {
+                                    node_id: packet.node_id,
+                                    name: packet.display_name,
+                                    color: packet.color,
+                                    x,
+                                    y,
+                                };
+                                let _ = app.emit_to("overlay", "remote-cursor", payload);
+                            }
+                            PointerEvent::ButtonDown { button } => {
+                                let _ = backend.inject_click(button, true);
+                            }
+                            PointerEvent::ButtonUp { button } => {
+                                let _ = backend.inject_click(button, false);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(Err(err)) => log::warn!("UDP okuma hatası: {}", err),
+                Err(_) => continue,
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub async fn send_cursor_packet(target_addr: &str, packet: &CursorPacket) -> Result<(), String> {
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| format!("UDP soket açılamadı: {}", e))?;
+
+    let bytes = bincode::serialize(packet)
+        .map_err(|e| format!("Serileştirme hatası: {}", e))?;
+
+    socket
+        .send_to(&bytes, target_addr)
+        .await
+        .map_err(|e| format!("Gönderim hatası ({}): {}", target_addr, e))?;
+
+    Ok(())
+}
+
+pub async fn spawn_cursor_stream(
+    target_addr: String,
+    node_id: String,
+    display_name: String,
+    color: String,
+    backend: Arc<dyn InputBackend>,
+    running_flag: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let socket = UdpSocket::bind("0.0.0.0:0")
+        .await
+        .map_err(|e| format!("UDP akış soketi açılamadı: {}", e))?;
+
+    running_flag.store(true, Ordering::Relaxed);
+    tokio::spawn(async move {
+        let mut last_pos: Option<(i32, i32)> = None;
+        let mut interval = tokio::time::interval(Duration::from_millis(16));
+
+        while running_flag.load(Ordering::Relaxed) {
+            interval.tick().await;
+
+            if let Ok((cx, cy)) = backend.get_cursor_pos() {
+                if last_pos == Some((cx, cy)) {
+                    continue;
+                }
+                last_pos = Some((cx, cy));
+
+                let packet = CursorPacket {
+                    version: PROTOCOL_VERSION,
+                    node_id: node_id.clone(),
+                    display_name: display_name.clone(),
+                    color: color.clone(),
+                    seq: next_seq(),
+                    event: PointerEvent::Move {
+                        x: cx as f32,
+                        y: cy as f32,
+                    },
+                };
+                if let Ok(bytes) = bincode::serialize(&packet) {
+                    let _ = socket.send_to(&bytes, &target_addr).await;
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
+pub fn next_seq() -> u64 {
+    SEQ_COUNTER.fetch_add(1, Ordering::Relaxed)
+}

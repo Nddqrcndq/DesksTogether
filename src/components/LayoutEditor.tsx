@@ -1,0 +1,236 @@
+import React, { useEffect, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import { Monitor, Laptop, Save } from "lucide-react";
+import { ScreenNode } from "../types";
+
+interface LayoutEditorProps {
+  nodes: ScreenNode[];
+  onNodesChange: (nodes: ScreenNode[]) => void;
+  onSyncTopology: () => void;
+}
+
+const GRID = 20;
+const CARD_W = 200;
+const CARD_H = 120;
+const MAGNET = 24;
+
+const snapToGrid = (v: number) => Math.round(v / GRID) * GRID;
+
+export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEditorProps) {
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const centeredOnceRef = useRef(false);
+  const [dragState, setDragState] = useState<{
+    id: string;
+    startPointerX: number;
+    startPointerY: number;
+    startNodeX: number;
+    startNodeY: number;
+    liveX: number;
+    liveY: number;
+    guideX: number | null;
+    guideY: number | null;
+  } | null>(null);
+
+  // İlk açılışta kendi cihaz kartımızı tuvalin tam ortasına (20px ızgaraya) yerleştir
+  useEffect(() => {
+    if (centeredOnceRef.current || nodes.length === 0 || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    const selfNode = nodes.find((n) => n.isSelf);
+    if (!selfNode) return;
+
+    const cx = Math.max(0, snapToGrid((rect.width - CARD_W) / 2));
+    const cy = Math.max(0, snapToGrid((rect.height - CARD_H) / 2));
+    centeredOnceRef.current = true;
+
+    if (selfNode.gridX !== cx || selfNode.gridY !== cy) {
+      onNodesChange(
+        nodes.map((n) => (n.id === selfNode.id ? { ...n, gridX: cx, gridY: cy } : n))
+      );
+    }
+  }, [nodes, onNodesChange]);
+
+  const computeSnappedPos = (id: string, rawX: number, rawY: number) => {
+    const others = nodes.filter((n) => n.id !== id);
+    let x = snapToGrid(rawX);
+    let y = snapToGrid(rawY);
+    let guideX: number | null = null;
+    let guideY: number | null = null;
+
+    for (const o of others) {
+      const xCandidates: Array<[number, number]> = [
+        [o.gridX + CARD_W, o.gridX + CARD_W],
+        [o.gridX - CARD_W, o.gridX],
+        [o.gridX, o.gridX],
+      ];
+      for (const [targetX, gX] of xCandidates) {
+        if (Math.abs(rawX - targetX) <= MAGNET) {
+          x = targetX;
+          guideX = gX;
+          break;
+        }
+      }
+
+      const yCandidates: Array<[number, number]> = [
+        [o.gridY + CARD_H, o.gridY + CARD_H],
+        [o.gridY - CARD_H, o.gridY],
+        [o.gridY, o.gridY],
+      ];
+      for (const [targetY, gY] of yCandidates) {
+        if (Math.abs(rawY - targetY) <= MAGNET) {
+          y = targetY;
+          guideY = gY;
+          break;
+        }
+      }
+    }
+
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const maxX = rect ? Math.max(0, Math.floor((rect.width - CARD_W) / GRID) * GRID) : 800;
+    const maxY = rect ? Math.max(0, Math.floor((rect.height - CARD_H) / GRID) * GRID) : 480;
+
+    return {
+      x: Math.min(maxX, Math.max(0, x)),
+      y: Math.min(maxY, Math.max(0, y)),
+      guideX,
+      guideY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>, node: ScreenNode) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      id: node.id,
+      startPointerX: e.clientX,
+      startPointerY: e.clientY,
+      startNodeX: node.gridX,
+      startNodeY: node.gridY,
+      liveX: node.gridX,
+      liveY: node.gridY,
+      guideX: null,
+      guideY: null,
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragState) return;
+    const dx = e.clientX - dragState.startPointerX;
+    const dy = e.clientY - dragState.startPointerY;
+    const snapped = computeSnappedPos(dragState.id, dragState.startNodeX + dx, dragState.startNodeY + dy);
+
+    setDragState((prev) =>
+      prev
+        ? {
+            ...prev,
+            liveX: snapped.x,
+            liveY: snapped.y,
+            guideX: snapped.guideX,
+            guideY: snapped.guideY,
+          }
+        : null
+    );
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragState) return;
+    e.currentTarget.releasePointerCapture(e.pointerId);
+    const { id, liveX, liveY } = dragState;
+    setDragState(null);
+    onNodesChange(nodes.map((n) => (n.id === id ? { ...n, gridX: liveX, gridY: liveY } : n)));
+  };
+
+  return (
+    <div className="flex flex-col h-full p-5 gap-3">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-sm font-semibold">Ekran Yerleşimi</h2>
+          <p className="text-[11px] text-white/55">
+            Ekranları sürükleyerek fiziksel yerleşiminize göre hizalayın.
+          </p>
+        </div>
+        <button
+          onClick={onSyncTopology}
+          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-500/85 hover:bg-sky-500 transition"
+        >
+          <Save className="w-3.5 h-3.5" />
+          Yerleşimi Eşitle
+        </button>
+      </div>
+
+      <div
+        ref={canvasRef}
+        className="relative flex-1 rounded-2xl border border-white/10 bg-black/25 dot-grid overflow-hidden"
+      >
+        {dragState?.guideX !== null && dragState?.guideX !== undefined && (
+          <div
+            style={{ left: dragState.guideX }}
+            className="absolute top-0 bottom-0 w-px bg-sky-400/70 pointer-events-none z-10"
+          />
+        )}
+        {dragState?.guideY !== null && dragState?.guideY !== undefined && (
+          <div
+            style={{ top: dragState.guideY }}
+            className="absolute left-0 right-0 h-px bg-sky-400/70 pointer-events-none z-10"
+          />
+        )}
+
+        {nodes.map((node) => {
+          const isDragging = dragState?.id === node.id;
+          const x = isDragging ? dragState.liveX : node.gridX;
+          const y = isDragging ? dragState.liveY : node.gridY;
+
+          return (
+            <motion.div
+              key={node.id}
+              onPointerDown={(e) => handlePointerDown(e, node)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              animate={{ x, y, scale: isDragging ? 1.03 : 1 }}
+              transition={
+                isDragging
+                  ? { type: "tween", duration: 0.04 }
+                  : { type: "spring", stiffness: 480, damping: 34 }
+              }
+              style={{
+                width: CARD_W,
+                height: CARD_H,
+                zIndex: isDragging ? 20 : 10,
+                borderColor: isDragging ? node.color : `${node.color}88`,
+                boxShadow: isDragging
+                  ? `0 20px 44px ${node.color}38`
+                  : "0 10px 26px rgba(0,0,0,0.35)",
+              }}
+              className="absolute top-0 left-0 cursor-grab active:cursor-grabbing rounded-2xl border bg-[#1c1c22]/90 backdrop-blur-xl p-3.5 flex flex-col justify-between touch-none"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 min-w-0">
+                  {node.os === "windows" ? (
+                    <Laptop className="w-4 h-4 shrink-0" style={{ color: node.color }} />
+                  ) : (
+                    <Monitor className="w-4 h-4 shrink-0" style={{ color: node.color }} />
+                  )}
+                  <span className="text-xs font-semibold truncate">{node.name}</span>
+                </div>
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: node.color }}
+                />
+              </div>
+
+              <div className="flex flex-col gap-0.5">
+                <div className="text-[11px] text-white/60 font-mono">
+                  {node.width} × {node.height}
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-white/40">
+                  <span className="font-mono">{node.ip}</span>
+                  <span>{node.isSelf ? "Bu cihaz" : "Uzak"}</span>
+                </div>
+              </div>
+            </motion.div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,39 @@
+name: DesksTogether Windows Build
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Rust kur
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Bağımlılıkları yükle
+        run: npm install
+
+      - name: Windows ikonlarını üret
+        run: npx tauri icon src-tauri/icons/icon.png
+
+      - name: Windows uygulamasını derle
+        run: npm run tauri build
+
+      - name: Çıktıyı yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesksTogether-Windows
+          path: |
+            src-tauri/target/release/deskstogether.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
