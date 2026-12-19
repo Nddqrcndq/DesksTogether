@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, Device, EventSummary, EventType, InputEvent, KeyCode, RelativeAxisCode};
+use x11rb::connection::Connection;
 
 use crate::platform::{BackendStatus, InputBackend, PlatformError};
 
