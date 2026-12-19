@@ -1,14 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u8 = 2;
+pub const PROTOCOL_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum PointerEvent {
     Move { x: f32, y: f32 },
-    MoveNormalized { nx: f32, ny: f32 },
     MoveDelta { dx: f32, dy: f32 },
-    Enter { edge: u8, ratio: f32 },
-    Leave,
     ButtonDown { button: u8 },
     ButtonUp { button: u8 },
     KeyPress { keycode: u32 },
@@ -33,12 +30,6 @@ pub struct RemoteCursorPayload {
     pub color: String,
     pub x: f32,
     pub y: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EdgeControlPayload {
-    pub active: bool,
-    pub target_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,4 +80,5 @@ pub struct ScreenNodeDto {
 fn default_w() -> u32 { 1920 }
 fn default_h() -> u32 { 1080 }
 fn default_color() -> String { "#a78bfa".to_string() }
+
 fn default_true() -> bool { true }

@@ -18,8 +18,6 @@ pub struct WaylandBackend {
     screen_h: u32,
     cursor_x: Arc<AtomicI32>,
     cursor_y: Arc<AtomicI32>,
-    delta_x: Arc<AtomicI32>,
-    delta_y: Arc<AtomicI32>,
     virtual_x: Arc<AtomicI32>,
     virtual_y: Arc<AtomicI32>,
     virtual_device: Mutex<Option<VirtualDevice>>,
@@ -37,8 +35,6 @@ impl WaylandBackend {
 
         let cursor_x = Arc::new(AtomicI32::new(center_x));
         let cursor_y = Arc::new(AtomicI32::new(center_y));
-        let delta_x = Arc::new(AtomicI32::new(0));
-        let delta_y = Arc::new(AtomicI32::new(0));
         let virtual_x = Arc::new(AtomicI32::new(center_x));
         let virtual_y = Arc::new(AtomicI32::new(center_y));
         let reader_ready = Arc::new(AtomicBool::new(false));
@@ -59,8 +55,6 @@ impl WaylandBackend {
             screen_h as i32,
             Arc::clone(&cursor_x),
             Arc::clone(&cursor_y),
-            Arc::clone(&delta_x),
-            Arc::clone(&delta_y),
             Arc::clone(&reader_ready),
         );
 
@@ -71,8 +65,6 @@ impl WaylandBackend {
             screen_h,
             cursor_x,
             cursor_y,
-            delta_x,
-            delta_y,
             virtual_x,
             virtual_y,
             virtual_device: Mutex::new(virtual_device),
@@ -104,9 +96,6 @@ fn create_virtual_pointer() -> Result<VirtualDevice, String> {
     keys.insert(KeyCode::BTN_LEFT);
     keys.insert(KeyCode::BTN_RIGHT);
     keys.insert(KeyCode::BTN_MIDDLE);
-    for code in 1u16..=248 {
-        keys.insert(KeyCode::new(code));
-    }
 
     let builder = VirtualDevice::builder().map_err(|e| e.to_string())?;
     let builder = builder.name(VIRTUAL_DEVICE_NAME);
@@ -122,8 +111,6 @@ fn spawn_evdev_mouse_readers(
     max_h: i32,
     cursor_x: Arc<AtomicI32>,
     cursor_y: Arc<AtomicI32>,
-    delta_x: Arc<AtomicI32>,
-    delta_y: Arc<AtomicI32>,
     reader_ready: Arc<AtomicBool>,
 ) {
     let entries = match fs::read_dir("/dev/input") {
@@ -171,8 +158,6 @@ fn spawn_evdev_mouse_readers(
         reader_ready.store(true, Ordering::Relaxed);
         let cx = Arc::clone(&cursor_x);
         let cy = Arc::clone(&cursor_y);
-        let rx = Arc::clone(&delta_x);
-        let ry = Arc::clone(&delta_y);
         let dev_path = path.display().to_string();
 
         std::thread::spawn(move || {
@@ -184,12 +169,10 @@ fn spawn_evdev_mouse_readers(
                             if let EventSummary::RelativeAxis(_, code, value) = event.destructure()
                             {
                                 if code == RelativeAxisCode::REL_X {
-                                    rx.fetch_add(value, Ordering::Relaxed);
                                     let prev = cx.load(Ordering::Relaxed);
                                     let next = (prev + value).clamp(0, (max_w - 1).max(0));
                                     cx.store(next, Ordering::Relaxed);
                                 } else if code == RelativeAxisCode::REL_Y {
-                                    ry.fetch_add(value, Ordering::Relaxed);
                                     let prev = cy.load(Ordering::Relaxed);
                                     let next = (prev + value).clamp(0, (max_h - 1).max(0));
                                     cy.store(next, Ordering::Relaxed);
@@ -254,25 +237,6 @@ impl InputBackend for WaylandBackend {
         ))
     }
 
-    fn take_delta(&self) -> Option<(i32, i32)> {
-        if !self.reader_ready.load(Ordering::Relaxed) {
-            return None;
-        }
-        let dx = self.delta_x.swap(0, Ordering::Relaxed);
-        let dy = self.delta_y.swap(0, Ordering::Relaxed);
-        Some((dx, dy))
-    }
-
-    fn warp_cursor(&self, x: i32, y: i32) -> Result<(), PlatformError> {
-        // Wayland'de uinput üzerinden warp yapmak fiziksel okuyucuyla geri besleme/drift
-        // yarattığı için yalnızca dahili takip konumu güncellenir.
-        let tx = x.clamp(0, (self.screen_w as i32 - 1).max(0));
-        let ty = y.clamp(0, (self.screen_h as i32 - 1).max(0));
-        self.cursor_x.store(tx, Ordering::Relaxed);
-        self.cursor_y.store(ty, Ordering::Relaxed);
-        Ok(())
-    }
-
     fn inject_move(&self, x: i32, y: i32) -> Result<(), PlatformError> {
         if !self.uinput_ready {
             return Err(PlatformError::PermissionDenied(
@@ -306,7 +270,11 @@ impl InputBackend for WaylandBackend {
         ];
 
         dev.emit(&events)
-            .map_err(|e| PlatformError::Io(e.to_string()))
+            .map_err(|e| PlatformError::Io(e.to_string()))?;
+
+        self.cursor_x.store(target_x, Ordering::Relaxed);
+        self.cursor_y.store(target_y, Ordering::Relaxed);
+        Ok(())
     }
 
     fn inject_click(&self, button: u8, pressed: bool) -> Result<(), PlatformError> {
@@ -317,9 +285,9 @@ impl InputBackend for WaylandBackend {
         }
 
         let key = match button {
-            1 => KeyCode::BTN_LEFT,
-            2 => KeyCode::BTN_MIDDLE,
-            3 => KeyCode::BTN_RIGHT,
+            0 => KeyCode::BTN_LEFT,
+            1 => KeyCode::BTN_MIDDLE,
+            2 => KeyCode::BTN_RIGHT,
             _ => KeyCode::BTN_LEFT,
         };
 
@@ -332,29 +300,6 @@ impl InputBackend for WaylandBackend {
             .ok_or_else(|| PlatformError::Unavailable("uinput aygıtı aktif değil".into()))?;
 
         let event = InputEvent::new(EventType::KEY.0, key.0, if pressed { 1 } else { 0 });
-        dev.emit(&[event])
-            .map_err(|e| PlatformError::Io(e.to_string()))
-    }
-
-    fn inject_key(&self, keycode: u32, pressed: bool) -> Result<(), PlatformError> {
-        if !self.uinput_ready {
-            return Err(PlatformError::PermissionDenied(
-                "/dev/uinput yazılabilir değil".into(),
-            ));
-        }
-        if keycode == 0 || keycode > 248 {
-            return Ok(());
-        }
-
-        let mut guard = self
-            .virtual_device
-            .lock()
-            .map_err(|_| PlatformError::Io("uinput kilidi alınamadı".into()))?;
-        let dev = guard
-            .as_mut()
-            .ok_or_else(|| PlatformError::Unavailable("uinput aygıtı aktif değil".into()))?;
-
-        let event = InputEvent::new(EventType::KEY.0, keycode as u16, if pressed { 1 } else { 0 });
         dev.emit(&[event])
             .map_err(|e| PlatformError::Io(e.to_string()))
     }
