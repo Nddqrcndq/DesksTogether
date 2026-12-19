@@ -46,14 +46,19 @@ jobs:
       - name: Windows uygulamasını derle
         run: npm run tauri build -- --bundles msi
 
+      - name: Windows çıktısını paketle
+        shell: bash
+        run: |
+          tar -a -cf DesksTogether-Windows.zip \
+            -C src-tauri/target/release deskstogether.exe \
+            -C bundle/msi .
+
       - name: Windows çıktısını yükle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: DesksTogether-Windows
+          archive: false
           if-no-files-found: error
-          path: |
-            src-tauri/target/release/deskstogether.exe
-            src-tauri/target/release/bundle/msi/*.msi
+          path: DesksTogether-Windows.zip
 
   build-linux:
     runs-on: ubuntu-22.04
@@ -106,9 +111,14 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: npm run tauri build -- --bundles appimage
 
+      - name: Linux çıktısını paketle
+        run: |
+          tar -czf DesksTogether-Linux-AppImage.tar.gz \
+            -C src-tauri/target/release/bundle/appimage .
+
       - name: Linux çıktısını yükle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: DesksTogether-Linux-AppImage
+          archive: false
           if-no-files-found: error
-          path: src-tauri/target/release/bundle/appimage/*.AppImage
+          path: DesksTogether-Linux-AppImage.tar.gz
