@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
@@ -81,7 +81,7 @@ pub fn entry_coords(edge: ScreenEdge, ratio: f32, target_w: u32, target_h: u32) 
     let w = target_w.max(1) as i32;
     let h = target_h.max(1) as i32;
     let r = ratio.clamp(0.0, 1.0);
-    let pad = 6;
+    let pad = 8;
     match edge {
         ScreenEdge::Left => (pad, (r * (h - 1) as f32).round() as i32),
         ScreenEdge::Right => ((w - 1 - pad).max(0), (r * (h - 1) as f32).round() as i32),
@@ -102,7 +102,7 @@ pub fn find_neighbor<'a>(
     nodes
         .iter()
         .filter(|n| !n.is_self && n.online && !n.ip.is_empty() && n.ip != "127.0.0.1")
-        .find(|other| match edge {
+        .filter(|other| match edge {
             ScreenEdge::Right => {
                 (other.grid_x - (self_node.grid_x + card_w)).abs() <= tol
                     && (other.grid_y - self_node.grid_y).abs() < card_h
@@ -120,16 +120,28 @@ pub fn find_neighbor<'a>(
                     && (other.grid_x - self_node.grid_x).abs() < card_w
             }
         })
+        .min_by(|a, b| {
+            let da = (a.grid_x - self_node.grid_x).abs() + (a.grid_y - self_node.grid_y).abs();
+            let db = (b.grid_x - self_node.grid_x).abs() + (b.grid_y - self_node.grid_y).abs();
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+fn set_local_cursor_hidden(app: &AppHandle, hidden: bool) {
+    let _ = app.emit_to("overlay", "local-cursor-hidden", hidden);
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_ignore_cursor_events(!hidden);
+    }
 }
 
 struct ActiveRemote {
     target_addr: String,
-    target_name: String,
     entry_edge: ScreenEdge,
     target_w: u32,
     target_h: u32,
     nx: f32,
     ny: f32,
+    skip_ticks: u8,
 }
 
 pub fn spawn_edge_router(
@@ -160,6 +172,14 @@ pub fn spawn_edge_router(
 
             if remote_release_req.swap(false, Ordering::Relaxed) {
                 if let Some(rem) = active.take() {
+                    set_local_cursor_hidden(&app, false);
+                    let home_edge = rem.entry_edge.opposite();
+                    let ratio = match rem.entry_edge {
+                        ScreenEdge::Left | ScreenEdge::Right => rem.ny.clamp(0.0, 1.0),
+                        ScreenEdge::Top | ScreenEdge::Bottom => rem.nx.clamp(0.0, 1.0),
+                    };
+                    let (hx, hy) = entry_coords(home_edge, ratio, local_w, local_h);
+                    let _ = backend.warp_cursor(hx, hy);
                     send_event(&socket, &rem.target_addr, &local_info, PointerEvent::Leave).await;
                     let _ = app.emit(
                         "edge-control-changed",
@@ -169,23 +189,34 @@ pub fn spawn_edge_router(
                         },
                     );
                 }
-                cooldown_until = Instant::now() + Duration::from_millis(400);
+                cooldown_until = Instant::now() + Duration::from_millis(450);
                 continue;
             }
 
-            let Ok((cx, cy)) = backend.get_cursor_pos() else {
-                continue;
-            };
-
             if let Some(ref mut rem) = active {
-                let dx = cx - anchor_x;
-                let dy = cy - anchor_y;
+                let (dx, dy) = if let Some((raw_dx, raw_dy)) = backend.take_delta() {
+                    // Pure raw hardware deltas (Wayland evdev): zero warp, zero drift!
+                    (raw_dx, raw_dy)
+                } else {
+                    // Windows / X11: guarded anchor warp
+                    if rem.skip_ticks > 0 {
+                        rem.skip_ticks -= 1;
+                        continue;
+                    }
+                    let Ok((cx, cy)) = backend.get_cursor_pos() else {
+                        continue;
+                    };
+                    let ddx = cx - anchor_x;
+                    let ddy = cy - anchor_y;
+                    if ddx != 0 || ddy != 0 {
+                        let _ = backend.warp_cursor(anchor_x, anchor_y);
+                    }
+                    (ddx, ddy)
+                };
+
                 if dx == 0 && dy == 0 {
                     continue;
                 }
-
-                // Soft-grab: re-center local cursor to keep tracking deltas cleanly
-                let _ = backend.warp_cursor(anchor_x, anchor_y);
 
                 let dnx = dx as f32 / rem.target_w.max(1) as f32;
                 let dny = dy as f32 / rem.target_h.max(1) as f32;
@@ -206,11 +237,12 @@ pub fn spawn_edge_router(
                     };
                     let home_edge = rem.entry_edge.opposite();
                     let (hx, hy) = entry_coords(home_edge, ratio, local_w, local_h);
-                    let _ = backend.warp_cursor(hx, hy);
-
                     let addr = rem.target_addr.clone();
                     active = None;
-                    cooldown_until = Instant::now() + Duration::from_millis(280);
+                    set_local_cursor_hidden(&app, false);
+                    let _ = backend.warp_cursor(hx, hy);
+                    let _ = backend.take_delta();
+                    cooldown_until = Instant::now() + Duration::from_millis(350);
                     send_event(&socket, &addr, &local_info, PointerEvent::Leave).await;
                     let _ = app.emit(
                         "edge-control-changed",
@@ -240,7 +272,11 @@ pub fn spawn_edge_router(
                 continue;
             }
 
-            if let Some((edge, ratio)) = detect_edge(cx, cy, local_w, local_h, 2) {
+            let Ok((cx, cy)) = backend.get_cursor_pos() else {
+                continue;
+            };
+
+            if let Some((edge, ratio)) = detect_edge(cx, cy, local_w, local_h, 1) {
                 let nodes = topology.read().await;
                 if let Some(neighbor) = find_neighbor(&nodes, edge) {
                     let entry_edge = edge.opposite();
@@ -254,7 +290,13 @@ pub fn spawn_edge_router(
                     let target_h = neighbor.height.max(1);
                     drop(nodes);
 
-                    let _ = backend.warp_cursor(anchor_x, anchor_y);
+                    // Flush any accumulated deltas before taking control
+                    let _ = backend.take_delta();
+                    set_local_cursor_hidden(&app, true);
+                    if backend.take_delta().is_none() {
+                        let _ = backend.warp_cursor(anchor_x, anchor_y);
+                    }
+
                     send_event(
                         &socket,
                         &target_addr,
@@ -270,24 +312,25 @@ pub fn spawn_edge_router(
                         "edge-control-changed",
                         EdgeControlPayload {
                             active: true,
-                            target_name: Some(target_name.clone()),
+                            target_name: Some(target_name),
                         },
                     );
 
                     active = Some(ActiveRemote {
                         target_addr,
-                        target_name,
                         entry_edge,
                         target_w,
                         target_h,
                         nx,
                         ny,
+                        skip_ticks: 2,
                     });
                 }
             }
         }
 
         if let Some(rem) = active.take() {
+            set_local_cursor_hidden(&app, false);
             send_event(&socket, &rem.target_addr, &local_info, PointerEvent::Leave).await;
             let _ = app.emit(
                 "edge-control-changed",

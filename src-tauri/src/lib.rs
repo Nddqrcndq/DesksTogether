@@ -62,6 +62,8 @@ async fn start_service(
     if let Err(err) = tcp::start_tcp_listener(
         app.clone(),
         state.topology.clone(),
+        state.local_info.id.clone(),
+        state.local_info.ip.clone(),
         tcp_port,
         state.room_active.clone(),
     )
@@ -127,6 +129,11 @@ async fn stop_service(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     broadcast_goodbye(&state).await;
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
+    state.remote_release_req.store(true, Ordering::Relaxed);
+    let _ = app.emit_to("overlay", "local-cursor-hidden", false);
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_ignore_cursor_events(true);
+    }
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
     Ok(())
 }
@@ -204,8 +211,9 @@ async fn update_topology(
     state: State<'_, AppState>,
     nodes: Vec<ScreenNodeDto>,
 ) -> Result<usize, String> {
-    *state.topology.write().await = nodes.clone();
-    let sent = tcp::broadcast_topology(&nodes, 45455).await;
+    let normalized = tcp::normalize_topology(nodes, &state.local_info.id, &state.local_info.ip);
+    *state.topology.write().await = normalized.clone();
+    let sent = tcp::broadcast_topology(&normalized, 45455).await;
     Ok(sent)
 }
 

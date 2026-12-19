@@ -39,6 +39,11 @@ pub trait InputBackend: Send + Sync {
     fn warp_cursor(&self, x: i32, y: i32) -> Result<(), PlatformError> {
         self.inject_move(x, y)
     }
+    /// Returns raw accumulated physical mouse deltas if supported (e.g. Wayland evdev).
+    /// When `Some`, the edge router uses pure deltas with zero warping (zero drift).
+    fn take_delta(&self) -> Option<(i32, i32)> {
+        None
+    }
 }
 
 pub fn detect_backend() -> Box<dyn InputBackend> {

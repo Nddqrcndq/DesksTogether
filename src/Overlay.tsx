@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RemoteCursor } from "./types";
 
@@ -12,6 +13,7 @@ const FADE_MS = 500;
 
 export default function Overlay() {
   const [cursors, setCursors] = useState<Record<string, TrackedCursor>>({});
+  const [cursorHidden, setCursorHidden] = useState(false);
 
   useEffect(() => {
     const unlistenMove = listen<RemoteCursor>("remote-cursor", (event) => {
@@ -43,6 +45,17 @@ export default function Overlay() {
       }
     });
 
+    const unlistenHide = listen<boolean>("local-cursor-hidden", (event) => {
+      setCursorHidden(Boolean(event.payload));
+    });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        invoke("release_remote_control").catch(() => {});
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
     const timer = window.setInterval(() => {
       const now = Date.now();
       setCursors((prev) => {
@@ -68,12 +81,19 @@ export default function Overlay() {
     return () => {
       unlistenMove.then((fn) => fn());
       unlistenClear.then((fn) => fn());
+      unlistenHide.then((fn) => fn());
+      window.removeEventListener("keydown", onKeyDown);
       window.clearInterval(timer);
     };
   }, []);
 
   return (
-    <div className="fixed inset-0 pointer-events-none overflow-hidden bg-transparent">
+    <div
+      style={{ cursor: cursorHidden ? "none" : "default" }}
+      className={`fixed inset-0 overflow-hidden bg-transparent ${
+        cursorHidden ? "pointer-events-auto" : "pointer-events-none"
+      }`}
+    >
       {Object.values(cursors).map((cursor) => (
         <div
           key={cursor.node_id}
@@ -82,7 +102,7 @@ export default function Overlay() {
             opacity: cursor.fading ? 0 : 1,
             transition: `opacity ${FADE_MS}ms ease-out`,
           }}
-          className="absolute top-0 left-0 will-change-transform flex items-start gap-1"
+          className="absolute top-0 left-0 will-change-transform flex items-start gap-1 pointer-events-none"
         >
           <svg
             width="22"
