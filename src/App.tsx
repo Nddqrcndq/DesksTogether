@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TitleBar } from "./components/TitleBar";
 import { LobbyView } from "./components/LobbyView";
 import { LayoutEditor } from "./components/LayoutEditor";
@@ -11,7 +12,7 @@ const CARD_W = 200;
 export default function App() {
   const [activeTab, setActiveTab] = useState<"lobby" | "layout">("lobby");
   const [serviceActive, setServiceActive] = useState(false);
-  const [streaming, setStreaming] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [nodes, setNodes] = useState<ScreenNode[]>([]);
   const [targetIp, setTargetIp] = useState("");
   const [status, setStatus] = useState<BackendStatus | null>(null);
@@ -23,6 +24,13 @@ export default function App() {
   };
 
   useEffect(() => {
+    const win = getCurrentWindow();
+    const syncMax = () => {
+      win.isMaximized().then(setIsMaximized).catch(() => {});
+    };
+    syncMax();
+    const unlistenResize = win.onResized(syncMax);
+
     invoke<BackendStatus>("get_backend_status")
       .then((res) => setStatus(res))
       .catch(() => setStatus(null));
@@ -39,8 +47,8 @@ export default function App() {
             width: local.width,
             height: local.height,
             color: local.color,
-            gridX: 200,
-            gridY: 160,
+            gridX: 0,
+            gridY: 0,
             isSelf: true,
             online: true,
           },
@@ -52,7 +60,6 @@ export default function App() {
       const peer = event.payload;
       setNodes((prev) => {
         const selfNode = prev.find((n) => n.isSelf);
-        // Kendi IP'miz veya ID'mizse ekleme
         if (selfNode && (peer.id === selfNode.id || peer.ip === selfNode.ip)) {
           return prev;
         }
@@ -64,7 +71,6 @@ export default function App() {
             ? "linux-wayland"
             : "linux-x11";
 
-        // Hem ID hem IP ile tekilleştir (aynı cihaz çift görünmesin)
         const existingIdx = prev.findIndex((n) => n.id === peer.id || n.ip === peer.ip);
         if (existingIdx !== -1) {
           const updated = [...prev];
@@ -81,9 +87,8 @@ export default function App() {
           return updated;
         }
 
-        // Yeni cihazı en sağdaki kartın hemen bitişiğine yerleştir (sıfır üst üste binme, sıfır boşluk)
-        const maxRight = prev.reduce((max, n) => Math.max(max, n.gridX + CARD_W), 200);
-        const baseY = selfNode ? selfNode.gridY : 160;
+        const maxRight = prev.reduce((max, n) => Math.max(max, n.gridX + CARD_W), 0);
+        const baseY = selfNode ? selfNode.gridY : 0;
 
         showToast(`Cihaz bulundu: ${peer.name}`);
         return [
@@ -126,6 +131,7 @@ export default function App() {
     });
 
     return () => {
+      unlistenResize.then((fn) => fn());
       unlistenPeer.then((fn) => fn());
       unlistenPeerLeft.then((fn) => fn());
       unlistenTopo.then((fn) => fn());
@@ -136,7 +142,7 @@ export default function App() {
     try {
       await invoke("start_service", { udpPort: 45454, tcpPort: 45455 });
       setServiceActive(true);
-      showToast("Paylaşım servisi başlatıldı");
+      showToast("DesksTogether servisi başlatıldı");
     } catch (err) {
       showToast(`Başlatılamadı: ${String(err)}`);
     }
@@ -146,37 +152,14 @@ export default function App() {
     try {
       await invoke("stop_service");
       setServiceActive(false);
-      setStreaming(false);
       setNodes((prev) => prev.filter((n) => n.isSelf));
-      showToast("Paylaşım servisi durduruldu");
+      showToast("DesksTogether servisi durduruldu");
     } catch (err) {
       showToast(`Durdurulamadı: ${String(err)}`);
     }
   };
 
-  const handleToggleStream = async () => {
-    if (!targetIp.trim()) {
-      showToast("Geçerli bir hedef IP adresi girin");
-      return;
-    }
-    try {
-      if (streaming) {
-        await invoke("stop_cursor_stream");
-        setStreaming(false);
-        showToast("Canlı test durduruldu");
-      } else {
-        await invoke("start_cursor_stream", {
-          targetAddr: `${targetIp.trim()}:45454`,
-        });
-        setStreaming(true);
-        showToast(`Canlı test aktif → ${targetIp.trim()}`);
-      }
-    } catch (err) {
-      showToast(`Bağlantı hatası: ${String(err)}`);
-    }
-  };
-
-  const handleSendSignal = async () => {
+  const handleSendPing = async () => {
     if (!targetIp.trim()) {
       showToast("Geçerli bir hedef IP adresi girin");
       return;
@@ -187,7 +170,7 @@ export default function App() {
         x: 640,
         y: 360,
       });
-      showToast(`Sinyal gönderildi → ${targetIp.trim()}`);
+      showToast(`Ping gönderildi → ${targetIp.trim()}`);
     } catch (err) {
       showToast(`Gönderim hatası: ${String(err)}`);
     }
@@ -212,7 +195,11 @@ export default function App() {
 
   return (
     <div className="h-screen w-screen bg-transparent overflow-hidden">
-      <div className="glass-panel rounded-2xl h-full w-full flex flex-col overflow-hidden">
+      <div
+        className={`glass-panel h-full w-full flex flex-col overflow-hidden ${
+          isMaximized ? "rounded-none border-0" : "rounded-2xl"
+        }`}
+      >
         <TitleBar
           activeTab={activeTab}
           onTabChange={setActiveTab}
@@ -224,10 +211,8 @@ export default function App() {
             <LobbyView
               devices={nodes}
               serviceActive={serviceActive}
-              streaming={streaming}
               onStartService={handleStartService}
               onStopService={handleStopService}
-              onToggleStream={handleToggleStream}
               onSelectDevice={(dev) => {
                 if (!dev.isSelf) {
                   setTargetIp(dev.ip);
@@ -244,7 +229,7 @@ export default function App() {
               }}
               targetIp={targetIp}
               onTargetIpChange={setTargetIp}
-              onSendSignal={handleSendSignal}
+              onSendPing={handleSendPing}
             />
           ) : (
             <LayoutEditor

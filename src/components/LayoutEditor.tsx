@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Monitor, Laptop, Save } from "lucide-react";
 import { ScreenNode } from "../types";
@@ -14,6 +14,7 @@ const GRID = 20;
 const CARD_W = 200;
 const CARD_H = 120;
 const MAGNET = 24;
+const PADDING = GRID; // 1 snap boşluk payı
 
 const snapToGrid = (v: number) => Math.round(v / GRID) * GRID;
 
@@ -51,7 +52,7 @@ const isLayoutConnected = (items: ScreenNode[]) => {
 
 export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: LayoutEditorProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
-  const centeredOnceRef = useRef(false);
+  const [canvasSize, setCanvasSize] = useState({ width: 900, height: 480 });
   const [dragState, setDragState] = useState<{
     id: string;
     startPointerX: number;
@@ -65,30 +66,45 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: L
     invalid: boolean;
   } | null>(null);
 
+  // Tuval boyutunu dinamik izle (pencere büyütme / tam ekran)
   useEffect(() => {
-    if (centeredOnceRef.current || nodes.length === 0 || !canvasRef.current) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return;
+    const el = canvasRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setCanvasSize({ width: r.width, height: r.height });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-    const selfNode = nodes.find((n) => n.isSelf);
-    if (!selfNode) return;
-
-    const cx = Math.max(0, snapToGrid((rect.width - CARD_W) / 2));
-    const cy = Math.max(0, snapToGrid((rect.height - CARD_H) / 2));
-    centeredOnceRef.current = true;
-
-    const dx = cx - selfNode.gridX;
-    const dy = cy - selfNode.gridY;
-    if (dx !== 0 || dy !== 0) {
-      onNodesChange(
-        nodes.map((n) => ({
-          ...n,
-          gridX: Math.max(0, snapToGrid(n.gridX + dx)),
-          gridY: Math.max(0, snapToGrid(n.gridY + dy)),
-        }))
-      );
+  // Tüm kartların sınır kutusunu hesapla → merkeze al ve gerekirse küçült
+  const viewport = useMemo(() => {
+    if (nodes.length === 0) {
+      return { scale: 1, offsetX: 0, offsetY: 0 };
     }
-  }, [nodes, onNodesChange]);
+    const minX = Math.min(...nodes.map((n) => n.gridX));
+    const minY = Math.min(...nodes.map((n) => n.gridY));
+    const maxX = Math.max(...nodes.map((n) => n.gridX + CARD_W));
+    const maxY = Math.max(...nodes.map((n) => n.gridY + CARD_H));
+
+    const boxW = Math.max(CARD_W, maxX - minX);
+    const boxH = Math.max(CARD_H, maxY - minY);
+    const availW = Math.max(CARD_W, canvasSize.width - PADDING * 2);
+    const availH = Math.max(CARD_H, canvasSize.height - PADDING * 2);
+
+    const scale = Math.min(1, availW / boxW, availH / boxH);
+    const scaledW = boxW * scale;
+    const scaledH = boxH * scale;
+    const offsetX = (canvasSize.width - scaledW) / 2 - minX * scale;
+    const offsetY = (canvasSize.height - scaledH) / 2 - minY * scale;
+
+    return { scale, offsetX, offsetY };
+  }, [nodes, canvasSize]);
 
   const computeSnappedPos = (id: string, rawX: number, rawY: number) => {
     const others = nodes.filter((n) => n.id !== id);
@@ -125,23 +141,11 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: L
       }
     }
 
-    const rect = canvasRef.current?.getBoundingClientRect();
-    const maxX = rect ? Math.max(0, Math.floor((rect.width - CARD_W) / GRID) * GRID) : 800;
-    const maxY = rect ? Math.max(0, Math.floor((rect.height - CARD_H) / GRID) * GRID) : 480;
-    const clampedX = Math.min(maxX, Math.max(0, x));
-    const clampedY = Math.min(maxY, Math.max(0, y));
-
-    const overlaps = others.some((o) => rectsOverlap(clampedX, clampedY, o.gridX, o.gridY));
-    const candidateNodes = nodes.map((n) => (n.id === id ? { ...n, gridX: clampedX, gridY: clampedY } : n));
+    const overlaps = others.some((o) => rectsOverlap(x, y, o.gridX, o.gridY));
+    const candidateNodes = nodes.map((n) => (n.id === id ? { ...n, gridX: x, gridY: y } : n));
     const connected = isLayoutConnected(candidateNodes);
 
-    return {
-      x: clampedX,
-      y: clampedY,
-      guideX,
-      guideY,
-      invalid: overlaps || !connected,
-    };
+    return { x, y, guideX, guideY, invalid: overlaps || !connected };
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>, node: ScreenNode) => {
@@ -162,8 +166,8 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: L
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragState) return;
-    const dx = e.clientX - dragState.startPointerX;
-    const dy = e.clientY - dragState.startPointerY;
+    const dx = (e.clientX - dragState.startPointerX) / viewport.scale;
+    const dy = (e.clientY - dragState.startPointerY) / viewport.scale;
     const snapped = computeSnappedPos(dragState.id, dragState.startNodeX + dx, dragState.startNodeY + dy);
 
     setDragState((prev) =>
@@ -198,7 +202,16 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: L
       return;
     }
 
-    onNodesChange(candidateNodes);
+    // Her yerleşimden sonra koordinatları sıfır tabanına normalleştir (temiz merkezleme)
+    const minX = Math.min(...candidateNodes.map((n) => n.gridX));
+    const minY = Math.min(...candidateNodes.map((n) => n.gridY));
+    onNodesChange(
+      candidateNodes.map((n) => ({
+        ...n,
+        gridX: n.gridX - minX,
+        gridY: n.gridY - minY,
+      }))
+    );
   };
 
   return (
@@ -223,81 +236,90 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: L
         ref={canvasRef}
         className="relative flex-1 rounded-2xl border border-white/10 bg-black/25 dot-grid overflow-hidden"
       >
-        {dragState?.guideX !== null && dragState?.guideX !== undefined && (
-          <div
-            style={{ left: dragState.guideX }}
-            className={`absolute top-0 bottom-0 w-px pointer-events-none z-10 ${
-              dragState.invalid ? "bg-rose-400/80" : "bg-sky-400/70"
-            }`}
-          />
-        )}
-        {dragState?.guideY !== null && dragState?.guideY !== undefined && (
-          <div
-            style={{ top: dragState.guideY }}
-            className={`absolute left-0 right-0 h-px pointer-events-none z-10 ${
-              dragState.invalid ? "bg-rose-400/80" : "bg-sky-400/70"
-            }`}
-          />
-        )}
+        {/* Dinamik Merkezlenen ve Ölçeklenen Sahne */}
+        <div
+          style={{
+            transform: `translate3d(${viewport.offsetX}px, ${viewport.offsetY}px, 0) scale(${viewport.scale})`,
+            transformOrigin: "0 0",
+          }}
+          className="absolute inset-0 will-change-transform"
+        >
+          {dragState?.guideX !== null && dragState?.guideX !== undefined && (
+            <div
+              style={{ left: dragState.guideX, top: -1000, bottom: -1000 }}
+              className={`absolute w-px pointer-events-none z-10 ${
+                dragState.invalid ? "bg-rose-400/80" : "bg-sky-400/70"
+              }`}
+            />
+          )}
+          {dragState?.guideY !== null && dragState?.guideY !== undefined && (
+            <div
+              style={{ top: dragState.guideY, left: -1000, right: -1000 }}
+              className={`absolute h-px pointer-events-none z-10 ${
+                dragState.invalid ? "bg-rose-400/80" : "bg-sky-400/70"
+              }`}
+            />
+          )}
 
-        {nodes.map((node) => {
-          const isDragging = dragState?.id === node.id;
-          const x = isDragging ? dragState.liveX : node.gridX;
-          const y = isDragging ? dragState.liveY : node.gridY;
-          const isInvalid = isDragging && dragState.invalid;
+          {nodes.map((node) => {
+            const isDragging = dragState?.id === node.id;
+            const x = isDragging ? dragState.liveX : node.gridX;
+            const y = isDragging ? dragState.liveY : node.gridY;
+            const isInvalid = isDragging && dragState.invalid;
 
-          return (
-            <motion.div
-              key={node.id}
-              onPointerDown={(e) => handlePointerDown(e, node)}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              animate={{ x, y, scale: isDragging ? 1.03 : 1 }}
-              transition={
-                isDragging
-                  ? { type: "tween", duration: 0.04 }
-                  : { type: "spring", stiffness: 480, damping: 34 }
-              }
-              style={{
-                width: CARD_W,
-                height: CARD_H,
-                zIndex: isDragging ? 20 : 10,
-                borderColor: isInvalid ? "#fb7185" : isDragging ? node.color : `${node.color}88`,
-                boxShadow: isInvalid
-                  ? "0 20px 44px rgba(244,63,94,0.32)"
-                  : isDragging
-                  ? `0 20px 44px ${node.color}38`
-                  : "0 10px 26px rgba(0,0,0,0.35)",
-              }}
-              className="absolute top-0 left-0 cursor-grab active:cursor-grabbing rounded-2xl border bg-[#1c1c22]/90 backdrop-blur-xl p-3.5 flex flex-col justify-between touch-none"
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 min-w-0">
-                  {node.os === "windows" ? (
-                    <Laptop className="w-4 h-4 shrink-0" style={{ color: node.color }} />
-                  ) : (
-                    <Monitor className="w-4 h-4 shrink-0" style={{ color: node.color }} />
-                  )}
-                  <span className="text-xs font-semibold truncate">{node.name}</span>
+            return (
+              <motion.div
+                key={node.id}
+                onPointerDown={(e) => handlePointerDown(e, node)}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                animate={{ x, y, scale: isDragging ? 1.03 : 1 }}
+                transition={
+                  isDragging
+                    ? { type: "tween", duration: 0.04 }
+                    : { type: "spring", stiffness: 480, damping: 34 }
+                }
+                style={{
+                  width: CARD_W,
+                  height: CARD_H,
+                  zIndex: isDragging ? 20 : 10,
+                  borderColor: isInvalid ? "#fb7185" : isDragging ? node.color : `${node.color}88`,
+                  boxShadow: isInvalid
+                    ? "0 20px 44px rgba(244,63,94,0.32)"
+                    : isDragging
+                    ? `0 20px 44px ${node.color}38`
+                    : "0 10px 26px rgba(0,0,0,0.35)",
+                }}
+                className="absolute top-0 left-0 cursor-grab active:cursor-grabbing rounded-2xl border bg-[#1c1c22]/90 backdrop-blur-xl p-3.5 flex flex-col justify-between touch-none"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {node.os === "windows" ? (
+                      <Laptop className="w-4 h-4 shrink-0" style={{ color: node.color }} />
+                    ) : (
+                      <Monitor className="w-4 h-4 shrink-0" style={{ color: node.color }} />
+                    )}
+                    <span className="text-xs font-semibold truncate">{node.name}</span>
+                  </div>
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: node.color }}
+                  />
                 </div>
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: node.color }}
-                />
-              </div>
 
-              <div className="flex flex-col gap-0.5">
-                <div className="text-[11px] text-white/60 font-mono">
-                  {node.width} × {node.height}
+                <div className="flex flex-col gap-0.5">
+                  <div className="text-[11px] text-white/60 font-mono">
+                    {node.width} × {node.height}
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-white/40">
+                    <span className="font-mono">{node.ip}</span>
+                    <span>{node.isSelf ? "Bu cihaz" : "Uzak"}</span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between text-[10px] text-white/40">
-                  <span className="font-mono">{node.ip}</span>
-                  <span>{node.isSelf ? "Bu cihaz" : "Uzak"}</span>
-                </div>
-              </div>
-            </motion.div>
-          );
-        })}
+              </motion.div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

@@ -1,4 +1,3 @@
-import React from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { X, Minus, Maximize2 } from "lucide-react";
@@ -20,20 +19,12 @@ export function TitleBar({ activeTab, onTabChange, backendBadge }: TitleBarProps
     }
   };
 
-  const handleDragStart = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement;
-    if (target.closest("button") || target.closest("input")) return;
-    win.startDragging().catch(() => {});
-  };
-
   return (
     <header
       data-tauri-drag-region
-      onMouseDown={handleDragStart}
-      className="titlebar-drag flex items-center justify-between h-12 px-4 border-b border-white/10 bg-black/20 cursor-default"
+      className="flex items-center justify-between h-12 px-4 border-b border-white/10 bg-black/20 select-none"
     >
-      <div className="titlebar-no-drag flex items-center gap-2">
+      <div className="flex items-center gap-2 shrink-0">
         <button
           onClick={handleClose}
           aria-label="Kapat"
@@ -66,7 +57,8 @@ export function TitleBar({ activeTab, onTabChange, backendBadge }: TitleBarProps
         </button>
       </div>
 
-      <div className="titlebar-no-drag flex items-center gap-1 p-1 rounded-xl bg-white/5 border border-white/10">
+      {/* Görünüm Geçişi */}
+      <div className="flex items-center gap-1 p-1 rounded-xl bg-white/5 border border-white/10 shrink-0">
         {(["lobby", "layout"] as const).map((tab) => (
           <button
             key={tab}
@@ -77,14 +69,14 @@ export function TitleBar({ activeTab, onTabChange, backendBadge }: TitleBarProps
                 : "text-white/60 hover:text-white"
             }`}
           >
-            {tab === "lobby" ? "Cihazlar" : "Ekran Yerleşimi"}
+            {tab === "lobby" ? "Ana Sayfa" : "Ekran Yerleşimi"}
           </button>
         ))}
       </div>
 
       <div
         data-tauri-drag-region
-        className="flex items-center gap-2 text-[11px] text-white/75 px-2.5 py-1 rounded-full bg-white/5 border border-white/10"
+        className="flex items-center gap-2 text-[11px] text-white/75 px-2.5 py-1 rounded-full bg-white/5 border border-white/10 shrink-0"
       >
         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
         <span>{backendBadge}</span>

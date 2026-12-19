@@ -1,33 +1,29 @@
 import { motion } from "framer-motion";
-import { Monitor, Laptop, Radio, RefreshCw, Square, Wifi, Activity, Search, Power } from "lucide-react";
+import { Monitor, Laptop, RefreshCw, Wifi, Activity, Search, Power } from "lucide-react";
 import { ScreenNode } from "../types";
 
 interface LobbyViewProps {
   devices: ScreenNode[];
   serviceActive: boolean;
-  streaming: boolean;
   onStartService: () => void;
   onStopService: () => void;
-  onToggleStream: () => void;
   onSelectDevice: (node: ScreenNode) => void;
   onRefresh: () => void;
   targetIp: string;
   onTargetIpChange: (ip: string) => void;
-  onSendSignal: () => void;
+  onSendPing: () => void;
 }
 
 export function LobbyView({
   devices,
   serviceActive,
-  streaming,
   onStartService,
   onStopService,
-  onToggleStream,
   onSelectDevice,
   onRefresh,
   targetIp,
   onTargetIpChange,
-  onSendSignal,
+  onSendPing,
 }: LobbyViewProps) {
   const osLabel = (os: ScreenNode["os"]) => {
     if (os === "linux-wayland") return "Linux • Wayland";
@@ -40,7 +36,7 @@ export function LobbyView({
   return (
     <div className="flex flex-col gap-5 p-6 h-full overflow-y-auto">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Kart 1: Paylaşım Servisi */}
+        {/* Kart 1: DesksTogether Servisi */}
         <motion.div
           whileHover={{ y: -2 }}
           className="glass-card rounded-2xl p-5 flex flex-col justify-between gap-4 shadow-card"
@@ -48,7 +44,7 @@ export function LobbyView({
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold">
               <Wifi className="w-4 h-4 text-sky-400" />
-              Paylaşım Servisi
+              DesksTogether Servisi
             </div>
             <p className="text-xs text-white/60 mt-1.5 leading-relaxed">
               Yerel ağdaki DesksTogether cihazlarını keşfeder, ekran yerleşimini eşitler ve bağlantı trafiğini yönetir.
@@ -83,43 +79,21 @@ export function LobbyView({
               Bağlantı Testi
             </div>
             <p className="text-xs text-white/60 mt-1.5 leading-relaxed">
-              Seçili cihaza tek seferlik sinyal veya canlı imleç aktarımı göndererek bağlantıyı doğrulayın.
+              Seçili cihaza tek seferlik ping göndererek bağlantısını doğrulayın.
             </p>
           </div>
-          <div className="flex flex-col gap-2">
-            <div className="flex gap-2">
-              <input
-                value={targetIp}
-                onChange={(e) => onTargetIpChange(e.target.value)}
-                placeholder="Hedef IP adresi"
-                className="flex-1 px-3 py-2 rounded-xl text-xs bg-black/30 border border-white/10 outline-none focus:border-sky-400/60 font-mono"
-              />
-              <button
-                onClick={onSendSignal}
-                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/10 transition whitespace-nowrap"
-              >
-                Sinyal Gönder
-              </button>
-            </div>
+          <div className="flex gap-2">
+            <input
+              value={targetIp}
+              onChange={(e) => onTargetIpChange(e.target.value)}
+              placeholder="Hedef IP adresi"
+              className="flex-1 px-3 py-2.5 rounded-xl text-xs bg-black/30 border border-white/10 outline-none focus:border-sky-400/60 font-mono"
+            />
             <button
-              onClick={onToggleStream}
-              className={`w-full py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 border transition ${
-                streaming
-                  ? "bg-rose-500/80 hover:bg-rose-500 border-rose-400/40"
-                  : "bg-emerald-500/75 hover:bg-emerald-500 border-emerald-400/30"
-              }`}
+              onClick={onSendPing}
+              className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/10 transition whitespace-nowrap"
             >
-              {streaming ? (
-                <>
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  Testi Durdur
-                </>
-              ) : (
-                <>
-                  <Radio className="w-3.5 h-3.5" />
-                  Canlı Testi Başlat
-                </>
-              )}
+              Ping
             </button>
           </div>
         </motion.div>

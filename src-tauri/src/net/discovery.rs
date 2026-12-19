@@ -54,6 +54,7 @@ pub fn start_mdns(
 
     let props = [
         ("id", local.id.as_str()),
+        ("ip", local.ip.as_str()),
         ("name", local.name.as_str()),
         ("os", local.os.as_str()),
         ("w", w_str.as_str()),
@@ -102,11 +103,16 @@ pub fn start_mdns(
                         continue;
                     }
 
-                    let ip = info
-                        .get_addresses_v4()
-                        .iter()
-                        .next()
-                        .map(|addr| addr.to_string())
+                    let ip = props
+                        .get_property_val_str("ip")
+                        .filter(|s| !s.is_empty() && *s != "127.0.0.1")
+                        .map(|s| s.to_string())
+                        .or_else(|| {
+                            info.get_addresses_v4()
+                                .iter()
+                                .find(|a| !a.is_loopback())
+                                .map(|addr| addr.to_string())
+                        })
                         .unwrap_or_default();
 
                     if ip.is_empty() {

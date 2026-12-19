@@ -91,7 +91,6 @@ async fn exit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), Stri
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
-    // Arka plan UDP/TCP/mDNS döngülerinin güvenle sonlanması için kısa bekleme
     tokio::time::sleep(std::time::Duration::from_millis(280)).await;
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.close();
