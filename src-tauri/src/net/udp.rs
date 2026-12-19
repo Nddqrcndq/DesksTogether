@@ -31,6 +31,7 @@ pub async fn start_udp_listener(
                         }
                         match packet.event {
                             PointerEvent::Move { x, y } => {
+                                eprintln!("[UDP RX] {} ({:.0}, {:.0})", packet.display_name, x, y);
                                 let payload = RemoteCursorPayload {
                                     node_id: packet.node_id,
                                     name: packet.display_name,

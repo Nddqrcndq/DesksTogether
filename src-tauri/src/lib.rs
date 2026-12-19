@@ -198,13 +198,20 @@ pub fn run() {
             local_info,
         })
         .setup(|app| {
+            // Linux (tao-0.38 / GTK3) üzerinde görünmeyen (unmapped) pencereye
+            // set_ignore_cursor_events veya set_always_on_top çağrısı Option::unwrap()
+            // paniğine yol açtığı için overlay önce gösterilir, ardından ayarlanır.
             if let Some(overlay) = app.get_webview_window("overlay") {
-                let _ = overlay.set_decorations(false);
-                let _ = overlay.set_always_on_top(true);
-                if let Err(err) = overlay.set_ignore_cursor_events(true) {
-                    log::warn!("Overlay click-through ayarlanamadı: {}", err);
-                }
-                let _ = overlay.show();
+                let ov = overlay.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let _ = ov.show();
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let _ = ov.set_always_on_top(true);
+                    if let Err(err) = ov.set_ignore_cursor_events(true) {
+                        log::warn!("Overlay click-through ayarlanamadı: {}", err);
+                    }
+                });
             }
             if let Some(main_win) = app.get_webview_window("main") {
                 main_win.on_window_event({
