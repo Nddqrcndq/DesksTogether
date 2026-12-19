@@ -113,8 +113,8 @@ jobs:
 
       - name: Linux çıktısını paketle
         run: |
-          tar -czf DesksTogether-Linux-AppImage.tar.gz \
-            -C src-tauri/target/release/bundle/appimage .
+          cd src-tauri/target/release/bundle/appimage
+          tar -czf "$GITHUB_WORKSPACE/DesksTogether-Linux-AppImage.tar.gz" *.AppImage
 
       - name: Linux çıktısını yükle
         uses: actions/upload-artifact@v7
