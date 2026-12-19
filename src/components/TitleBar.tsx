@@ -1,3 +1,4 @@
+import React from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { X, Minus, Maximize2 } from "lucide-react";
@@ -19,10 +20,18 @@ export function TitleBar({ activeTab, onTabChange, backendBadge }: TitleBarProps
     }
   };
 
+  const handleDragStart = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("button") || target.closest("input")) return;
+    win.startDragging().catch(() => {});
+  };
+
   return (
     <header
       data-tauri-drag-region
-      className="titlebar-drag flex items-center justify-between h-12 px-4 border-b border-white/10 bg-black/20"
+      onMouseDown={handleDragStart}
+      className="titlebar-drag flex items-center justify-between h-12 px-4 border-b border-white/10 bg-black/20 cursor-default"
     >
       <div className="titlebar-no-drag flex items-center gap-2">
         <button
@@ -73,7 +82,10 @@ export function TitleBar({ activeTab, onTabChange, backendBadge }: TitleBarProps
         ))}
       </div>
 
-      <div className="flex items-center gap-2 text-[11px] text-white/75 px-2.5 py-1 rounded-full bg-white/5 border border-white/10">
+      <div
+        data-tauri-drag-region
+        className="flex items-center gap-2 text-[11px] text-white/75 px-2.5 py-1 rounded-full bg-white/5 border border-white/10"
+      >
         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
         <span>{backendBadge}</span>
       </div>

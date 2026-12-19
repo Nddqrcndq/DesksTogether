@@ -6,9 +6,11 @@ import { LobbyView } from "./components/LobbyView";
 import { LayoutEditor } from "./components/LayoutEditor";
 import { BackendStatus, DiscoveredPeer, LocalDeviceInfo, ScreenNode } from "./types";
 
+const CARD_W = 200;
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<"lobby" | "layout">("lobby");
-  const [roomActive, setRoomActive] = useState(false);
+  const [serviceActive, setServiceActive] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [nodes, setNodes] = useState<ScreenNode[]>([]);
   const [targetIp, setTargetIp] = useState("");
@@ -17,7 +19,7 @@ export default function App() {
 
   const showToast = (msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+    window.setTimeout(() => setToast(null), 2800);
   };
 
   useEffect(() => {
@@ -37,8 +39,8 @@ export default function App() {
             width: local.width,
             height: local.height,
             color: local.color,
-            gridX: 80,
-            gridY: 120,
+            gridX: 200,
+            gridY: 160,
             isSelf: true,
             online: true,
           },
@@ -49,7 +51,12 @@ export default function App() {
     const unlistenPeer = listen<DiscoveredPeer>("peer-discovered", (event) => {
       const peer = event.payload;
       setNodes((prev) => {
-        const existingIdx = prev.findIndex((n) => n.id === peer.id);
+        const selfNode = prev.find((n) => n.isSelf);
+        // Kendi IP'miz veya ID'mizse ekleme
+        if (selfNode && (peer.id === selfNode.id || peer.ip === selfNode.ip)) {
+          return prev;
+        }
+
         const osKind: ScreenNode["os"] =
           peer.os === "windows"
             ? "windows"
@@ -57,10 +64,13 @@ export default function App() {
             ? "linux-wayland"
             : "linux-x11";
 
+        // Hem ID hem IP ile tekilleştir (aynı cihaz çift görünmesin)
+        const existingIdx = prev.findIndex((n) => n.id === peer.id || n.ip === peer.ip);
         if (existingIdx !== -1) {
           const updated = [...prev];
           updated[existingIdx] = {
             ...updated[existingIdx],
+            id: peer.id,
             name: peer.name,
             ip: peer.ip,
             os: osKind,
@@ -71,6 +81,11 @@ export default function App() {
           return updated;
         }
 
+        // Yeni cihazı en sağdaki kartın hemen bitişiğine yerleştir (sıfır üst üste binme, sıfır boşluk)
+        const maxRight = prev.reduce((max, n) => Math.max(max, n.gridX + CARD_W), 200);
+        const baseY = selfNode ? selfNode.gridY : 160;
+
+        showToast(`Cihaz bulundu: ${peer.name}`);
         return [
           ...prev,
           {
@@ -81,26 +96,29 @@ export default function App() {
             width: peer.width,
             height: peer.height,
             color: peer.color || "#a78bfa",
-            gridX: 80 + prev.length * 200,
-            gridY: 120,
+            gridX: maxRight,
+            gridY: baseY,
             online: true,
           },
         ];
       });
-      showToast(`Cihaz bulundu: ${peer.name}`);
     });
 
     const unlistenPeerLeft = listen<string>("peer-removed", (event) => {
-      setNodes((prev) => prev.filter((n) => n.id !== event.payload || n.isSelf));
+      setNodes((prev) =>
+        prev.filter((n) => n.isSelf || (!event.payload.includes(n.id) && n.id !== event.payload))
+      );
     });
 
     const unlistenTopo = listen<ScreenNode[]>("topology-updated", (event) => {
       if (Array.isArray(event.payload) && event.payload.length > 0) {
         setNodes((prev) => {
           const selfId = prev.find((n) => n.isSelf)?.id;
+          const selfIp = prev.find((n) => n.isSelf)?.ip;
           return event.payload.map((n) => ({
             ...n,
-            isSelf: selfId ? n.id === selfId : n.isSelf,
+            isSelf: selfId ? n.id === selfId || n.ip === selfIp : n.isSelf,
+            online: true,
           }));
         });
         showToast("Ekran yerleşimi güncellendi");
@@ -114,23 +132,23 @@ export default function App() {
     };
   }, []);
 
-  const handleStartRoom = async () => {
+  const handleStartService = async () => {
     try {
-      await invoke("start_room", { udpPort: 45454, tcpPort: 45455 });
-      setRoomActive(true);
-      showToast("Oturum başlatıldı");
+      await invoke("start_service", { udpPort: 45454, tcpPort: 45455 });
+      setServiceActive(true);
+      showToast("Paylaşım servisi başlatıldı");
     } catch (err) {
       showToast(`Başlatılamadı: ${String(err)}`);
     }
   };
 
-  const handleStopRoom = async () => {
+  const handleStopService = async () => {
     try {
-      await invoke("stop_room");
-      setRoomActive(false);
+      await invoke("stop_service");
+      setServiceActive(false);
       setStreaming(false);
       setNodes((prev) => prev.filter((n) => n.isSelf));
-      showToast("Oturum durduruldu");
+      showToast("Paylaşım servisi durduruldu");
     } catch (err) {
       showToast(`Durdurulamadı: ${String(err)}`);
     }
@@ -145,20 +163,20 @@ export default function App() {
       if (streaming) {
         await invoke("stop_cursor_stream");
         setStreaming(false);
-        showToast("Canlı akış durduruldu");
+        showToast("Canlı test durduruldu");
       } else {
         await invoke("start_cursor_stream", {
           targetAddr: `${targetIp.trim()}:45454`,
         });
         setStreaming(true);
-        showToast(`Canlı akış aktif → ${targetIp.trim()}`);
+        showToast(`Canlı test aktif → ${targetIp.trim()}`);
       }
     } catch (err) {
-      showToast(`Akış hatası: ${String(err)}`);
+      showToast(`Bağlantı hatası: ${String(err)}`);
     }
   };
 
-  const handleSendCursorPing = async () => {
+  const handleSendSignal = async () => {
     if (!targetIp.trim()) {
       showToast("Geçerli bir hedef IP adresi girin");
       return;
@@ -169,7 +187,7 @@ export default function App() {
         x: 640,
         y: 360,
       });
-      showToast(`İmleç sinyali gönderildi → ${targetIp.trim()}`);
+      showToast(`Sinyal gönderildi → ${targetIp.trim()}`);
     } catch (err) {
       showToast(`Gönderim hatası: ${String(err)}`);
     }
@@ -205,14 +223,16 @@ export default function App() {
           {activeTab === "lobby" ? (
             <LobbyView
               devices={nodes}
-              roomActive={roomActive}
+              serviceActive={serviceActive}
               streaming={streaming}
-              onStartRoom={handleStartRoom}
-              onStopRoom={handleStopRoom}
+              onStartService={handleStartService}
+              onStopService={handleStopService}
               onToggleStream={handleToggleStream}
               onSelectDevice={(dev) => {
-                setTargetIp(dev.ip);
-                setActiveTab("layout");
+                if (!dev.isSelf) {
+                  setTargetIp(dev.ip);
+                  showToast(`Hedef seçildi: ${dev.name}`);
+                }
               }}
               onRefresh={async () => {
                 try {
@@ -224,18 +244,19 @@ export default function App() {
               }}
               targetIp={targetIp}
               onTargetIpChange={setTargetIp}
-              onSendCursorPing={handleSendCursorPing}
+              onSendSignal={handleSendSignal}
             />
           ) : (
             <LayoutEditor
               nodes={nodes}
               onNodesChange={setNodes}
               onSyncTopology={handleSyncTopology}
+              onWarn={showToast}
             />
           )}
 
           {toast && (
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full text-xs bg-black/80 border border-white/15 backdrop-blur-xl shadow-lg">
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full text-xs bg-black/80 border border-white/15 backdrop-blur-xl shadow-lg whitespace-nowrap">
               {toast}
             </div>
           )}

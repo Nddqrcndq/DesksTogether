@@ -7,6 +7,7 @@ interface LayoutEditorProps {
   nodes: ScreenNode[];
   onNodesChange: (nodes: ScreenNode[]) => void;
   onSyncTopology: () => void;
+  onWarn: (msg: string) => void;
 }
 
 const GRID = 20;
@@ -16,7 +17,39 @@ const MAGNET = 24;
 
 const snapToGrid = (v: number) => Math.round(v / GRID) * GRID;
 
-export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEditorProps) {
+const rectsOverlap = (ax: number, ay: number, bx: number, by: number) =>
+  ax < bx + CARD_W && ax + CARD_W > bx && ay < by + CARD_H && ay + CARD_H > by;
+
+const edgesTouch = (ax: number, ay: number, bx: number, by: number) => {
+  const touchHorizontal =
+    (ax + CARD_W === bx || bx + CARD_W === ax) && ay < by + CARD_H && ay + CARD_H > by;
+  const touchVertical =
+    (ay + CARD_H === by || by + CARD_H === ay) && ax < bx + CARD_W && ax + CARD_W > bx;
+  return touchHorizontal || touchVertical;
+};
+
+const isLayoutConnected = (items: ScreenNode[]) => {
+  if (items.length <= 1) return true;
+  const visited = new Set<string>();
+  const stack = [items[0].id];
+  visited.add(items[0].id);
+
+  while (stack.length > 0) {
+    const curId = stack.pop()!;
+    const cur = items.find((n) => n.id === curId);
+    if (!cur) continue;
+    for (const other of items) {
+      if (visited.has(other.id)) continue;
+      if (edgesTouch(cur.gridX, cur.gridY, other.gridX, other.gridY)) {
+        visited.add(other.id);
+        stack.push(other.id);
+      }
+    }
+  }
+  return visited.size === items.length;
+};
+
+export function LayoutEditor({ nodes, onNodesChange, onSyncTopology, onWarn }: LayoutEditorProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const centeredOnceRef = useRef(false);
   const [dragState, setDragState] = useState<{
@@ -29,9 +62,9 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
     liveY: number;
     guideX: number | null;
     guideY: number | null;
+    invalid: boolean;
   } | null>(null);
 
-  // İlk açılışta kendi cihaz kartımızı tuvalin tam ortasına (20px ızgaraya) yerleştir
   useEffect(() => {
     if (centeredOnceRef.current || nodes.length === 0 || !canvasRef.current) return;
     const rect = canvasRef.current.getBoundingClientRect();
@@ -44,9 +77,15 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
     const cy = Math.max(0, snapToGrid((rect.height - CARD_H) / 2));
     centeredOnceRef.current = true;
 
-    if (selfNode.gridX !== cx || selfNode.gridY !== cy) {
+    const dx = cx - selfNode.gridX;
+    const dy = cy - selfNode.gridY;
+    if (dx !== 0 || dy !== 0) {
       onNodesChange(
-        nodes.map((n) => (n.id === selfNode.id ? { ...n, gridX: cx, gridY: cy } : n))
+        nodes.map((n) => ({
+          ...n,
+          gridX: Math.max(0, snapToGrid(n.gridX + dx)),
+          gridY: Math.max(0, snapToGrid(n.gridY + dy)),
+        }))
       );
     }
   }, [nodes, onNodesChange]);
@@ -89,12 +128,19 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
     const rect = canvasRef.current?.getBoundingClientRect();
     const maxX = rect ? Math.max(0, Math.floor((rect.width - CARD_W) / GRID) * GRID) : 800;
     const maxY = rect ? Math.max(0, Math.floor((rect.height - CARD_H) / GRID) * GRID) : 480;
+    const clampedX = Math.min(maxX, Math.max(0, x));
+    const clampedY = Math.min(maxY, Math.max(0, y));
+
+    const overlaps = others.some((o) => rectsOverlap(clampedX, clampedY, o.gridX, o.gridY));
+    const candidateNodes = nodes.map((n) => (n.id === id ? { ...n, gridX: clampedX, gridY: clampedY } : n));
+    const connected = isLayoutConnected(candidateNodes);
 
     return {
-      x: Math.min(maxX, Math.max(0, x)),
-      y: Math.min(maxY, Math.max(0, y)),
+      x: clampedX,
+      y: clampedY,
       guideX,
       guideY,
+      invalid: overlaps || !connected,
     };
   };
 
@@ -110,6 +156,7 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
       liveY: node.gridY,
       guideX: null,
       guideY: null,
+      invalid: false,
     });
   };
 
@@ -127,6 +174,7 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
             liveY: snapped.y,
             guideX: snapped.guideX,
             guideY: snapped.guideY,
+            invalid: snapped.invalid,
           }
         : null
     );
@@ -137,7 +185,20 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
     e.currentTarget.releasePointerCapture(e.pointerId);
     const { id, liveX, liveY } = dragState;
     setDragState(null);
-    onNodesChange(nodes.map((n) => (n.id === id ? { ...n, gridX: liveX, gridY: liveY } : n)));
+
+    const others = nodes.filter((n) => n.id !== id);
+    if (others.some((o) => rectsOverlap(liveX, liveY, o.gridX, o.gridY))) {
+      onWarn("Ekranlar üst üste binemez; kart önceki konumuna alındı.");
+      return;
+    }
+
+    const candidateNodes = nodes.map((n) => (n.id === id ? { ...n, gridX: liveX, gridY: liveY } : n));
+    if (!isLayoutConnected(candidateNodes)) {
+      onWarn("Ekranlar arasında boşluk bırakılamaz; kart önceki konumuna alındı.");
+      return;
+    }
+
+    onNodesChange(candidateNodes);
   };
 
   return (
@@ -146,7 +207,7 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
         <div>
           <h2 className="text-sm font-semibold">Ekran Yerleşimi</h2>
           <p className="text-[11px] text-white/55">
-            Ekranları sürükleyerek fiziksel yerleşiminize göre hizalayın.
+            Ekranları kenar kenara bitişik olacak şekilde fiziksel düzeninize göre hizalayın.
           </p>
         </div>
         <button
@@ -165,13 +226,17 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
         {dragState?.guideX !== null && dragState?.guideX !== undefined && (
           <div
             style={{ left: dragState.guideX }}
-            className="absolute top-0 bottom-0 w-px bg-sky-400/70 pointer-events-none z-10"
+            className={`absolute top-0 bottom-0 w-px pointer-events-none z-10 ${
+              dragState.invalid ? "bg-rose-400/80" : "bg-sky-400/70"
+            }`}
           />
         )}
         {dragState?.guideY !== null && dragState?.guideY !== undefined && (
           <div
             style={{ top: dragState.guideY }}
-            className="absolute left-0 right-0 h-px bg-sky-400/70 pointer-events-none z-10"
+            className={`absolute left-0 right-0 h-px pointer-events-none z-10 ${
+              dragState.invalid ? "bg-rose-400/80" : "bg-sky-400/70"
+            }`}
           />
         )}
 
@@ -179,6 +244,7 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
           const isDragging = dragState?.id === node.id;
           const x = isDragging ? dragState.liveX : node.gridX;
           const y = isDragging ? dragState.liveY : node.gridY;
+          const isInvalid = isDragging && dragState.invalid;
 
           return (
             <motion.div
@@ -196,8 +262,10 @@ export function LayoutEditor({ nodes, onNodesChange, onSyncTopology }: LayoutEdi
                 width: CARD_W,
                 height: CARD_H,
                 zIndex: isDragging ? 20 : 10,
-                borderColor: isDragging ? node.color : `${node.color}88`,
-                boxShadow: isDragging
+                borderColor: isInvalid ? "#fb7185" : isDragging ? node.color : `${node.color}88`,
+                boxShadow: isInvalid
+                  ? "0 20px 44px rgba(244,63,94,0.32)"
+                  : isDragging
                   ? `0 20px 44px ${node.color}38`
                   : "0 10px 26px rgba(0,0,0,0.35)",
               }}

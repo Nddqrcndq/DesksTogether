@@ -31,7 +31,7 @@ fn get_local_device_info(state: State<'_, AppState>) -> LocalDeviceInfo {
 }
 
 #[tauri::command]
-async fn start_room(
+async fn start_service(
     app: AppHandle,
     state: State<'_, AppState>,
     udp_port: u16,
@@ -80,17 +80,19 @@ async fn start_room(
 }
 
 #[tauri::command]
-fn stop_room(app: AppHandle, state: State<'_, AppState>) {
+fn stop_service(app: AppHandle, state: State<'_, AppState>) {
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
 }
 
 #[tauri::command]
-fn exit_app(app: AppHandle, state: State<'_, AppState>) {
+async fn exit_app(app: AppHandle, state: State<'_, AppState>) {
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
+    // Arka plan UDP/TCP/mDNS döngülerinin güvenle sonlanması için kısa bekleme
+    tokio::time::sleep(std::time::Duration::from_millis(280)).await;
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.close();
     }
@@ -174,7 +176,7 @@ pub fn run() {
     .to_string();
 
     let local_info = LocalDeviceInfo {
-        id: format!("{}-{}", name, std::process::id()),
+        id: name.to_lowercase().replace(' ', "-"),
         name,
         ip,
         os,
@@ -222,8 +224,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_backend_status,
             get_local_device_info,
-            start_room,
-            stop_room,
+            start_service,
+            stop_service,
             exit_app,
             start_mdns_service,
             start_cursor_stream,

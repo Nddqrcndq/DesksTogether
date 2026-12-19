@@ -72,8 +72,12 @@ pub struct ScreenNodeDto {
     pub grid_y: f32,
     #[serde(rename = "isSelf", default)]
     pub is_self: bool,
+    #[serde(default = "default_true")]
+    pub online: bool,
 }
 
 fn default_w() -> u32 { 1920 }
 fn default_h() -> u32 { 1080 }
 fn default_color() -> String { "#a78bfa".to_string() }
+
+fn default_true() -> bool { true }

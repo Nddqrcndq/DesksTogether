@@ -4,9 +4,11 @@ import { RemoteCursor } from "./types";
 
 interface TrackedCursor extends RemoteCursor {
   lastSeen: number;
+  fading: boolean;
 }
 
 const STALE_MS = 2500;
+const FADE_MS = 500;
 
 export default function Overlay() {
   const [cursors, setCursors] = useState<Record<string, TrackedCursor>>({});
@@ -16,19 +18,27 @@ export default function Overlay() {
       const c = event.payload;
       setCursors((prev) => ({
         ...prev,
-        [c.node_id]: { ...c, lastSeen: Date.now() },
+        [c.node_id]: { ...c, lastSeen: Date.now(), fading: false },
       }));
     });
 
     const unlistenClear = listen<string | null>("remote-cursor-clear", (event) => {
       const targetId = event.payload;
       if (!targetId) {
-        setCursors({});
+        setCursors((prev) => {
+          const next: Record<string, TrackedCursor> = {};
+          for (const [id, cur] of Object.entries(prev)) {
+            next[id] = { ...cur, fading: true, lastSeen: Date.now() - STALE_MS };
+          }
+          return next;
+        });
       } else {
         setCursors((prev) => {
-          const next = { ...prev };
-          delete next[targetId];
-          return next;
+          if (!prev[targetId]) return prev;
+          return {
+            ...prev,
+            [targetId]: { ...prev[targetId], fading: true, lastSeen: Date.now() - STALE_MS },
+          };
         });
       }
     });
@@ -39,15 +49,21 @@ export default function Overlay() {
         let changed = false;
         const next: Record<string, TrackedCursor> = {};
         for (const [id, cur] of Object.entries(prev)) {
-          if (now - cur.lastSeen < STALE_MS) {
-            next[id] = cur;
-          } else {
+          const age = now - cur.lastSeen;
+          if (age >= STALE_MS + FADE_MS) {
             changed = true;
+            continue;
+          }
+          if (age >= STALE_MS && !cur.fading) {
+            next[id] = { ...cur, fading: true };
+            changed = true;
+          } else {
+            next[id] = cur;
           }
         }
         return changed ? next : prev;
       });
-    }, 500);
+    }, 150);
 
     return () => {
       unlistenMove.then((fn) => fn());
@@ -63,6 +79,8 @@ export default function Overlay() {
           key={cursor.node_id}
           style={{
             transform: `translate3d(${cursor.x}px, ${cursor.y}px, 0)`,
+            opacity: cursor.fading ? 0 : 1,
+            transition: `opacity ${FADE_MS}ms ease-out`,
           }}
           className="absolute top-0 left-0 will-change-transform flex items-start gap-1"
         >
