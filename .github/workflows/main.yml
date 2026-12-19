@@ -1,4 +1,4 @@
-name: DesksTogether Windows Build
+name: DesksTogether Build (Windows & Linux)
 
 on:
   push:
@@ -29,8 +29,46 @@ jobs:
       - name: Windows uygulamasını derle
         run: npm run tauri build -- --no-bundle
 
-      - name: Çıktıyı yükle
+      - name: Windows çıktısını yükle
         uses: actions/upload-artifact@v4
         with:
           name: DesksTogether-Windows
           path: src-tauri/target/release/deskstogether.exe
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Kodu indir
+        uses: actions/checkout@v4
+
+      - name: Sistem bağımlılıklarını kur
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            patchelf libdbus-1-dev libx11-dev libxi-dev libxtst-dev libssl-dev
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Rust kur
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Bağımlılıkları yükle
+        run: npm install
+
+      - name: Linux ikonlarını üret
+        run: npx tauri icon src-tauri/icons/icon.png
+
+      - name: Linux AppImage derle
+        env:
+          NO_STRIP: true
+        run: npm run tauri build -- --bundles appimage
+
+      - name: Linux çıktısını yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesksTogether-Linux-AppImage
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
