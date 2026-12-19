@@ -47,6 +47,10 @@ pub async fn start_udp_listener(
                             PointerEvent::ButtonUp { button } => {
                                 let _ = backend.inject_click(button, false);
                             }
+                            PointerEvent::Goodbye => {
+                                let _ = app.emit("peer-removed", packet.node_id.clone());
+                                let _ = app.emit_to("overlay", "remote-cursor-clear", Some(packet.node_id));
+                            }
                             _ => {}
                         }
                     }

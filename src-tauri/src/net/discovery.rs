@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -81,6 +82,7 @@ pub fn start_mdns(
         .map_err(|e| format!("mDNS tarama hatası: {}", e))?;
 
     let self_id = local.id;
+    let mut fullname_to_id: HashMap<String, String> = HashMap::new();
     std::thread::spawn(move || {
         while active_flag.load(Ordering::Relaxed) {
             match receiver.recv_timeout(std::time::Duration::from_millis(250)) {
@@ -156,10 +158,14 @@ pub fn start_mdns(
                         color,
                     };
 
+                    fullname_to_id.insert(info.get_fullname().to_string(), peer.id.clone());
                     let _ = app.emit("peer-discovered", peer);
                 }
                 Ok(ServiceEvent::ServiceRemoved(_ty, fullname)) => {
-                    let _ = app.emit("peer-removed", fullname);
+                    let removed_id = fullname_to_id
+                        .remove(&fullname)
+                        .unwrap_or(fullname);
+                    let _ = app.emit("peer-removed", removed_id);
                 }
                 Ok(_) => {}
                 Err(_) => continue,

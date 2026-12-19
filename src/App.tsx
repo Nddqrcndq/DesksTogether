@@ -110,8 +110,13 @@ export default function App() {
     });
 
     const unlistenPeerLeft = listen<string>("peer-removed", (event) => {
+      const removed = event.payload.toLowerCase();
       setNodes((prev) =>
-        prev.filter((n) => n.isSelf || (!event.payload.includes(n.id) && n.id !== event.payload))
+        prev.filter(
+          (n) =>
+            n.isSelf ||
+            (n.id.toLowerCase() !== removed && !removed.includes(n.id.toLowerCase()))
+        )
       );
     });
 

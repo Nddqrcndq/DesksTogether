@@ -79,15 +79,37 @@ async fn start_service(
     Ok(())
 }
 
+async fn broadcast_goodbye(state: &AppState) {
+    let nodes = state.topology.read().await.clone();
+    let packet = CursorPacket {
+        version: PROTOCOL_VERSION,
+        node_id: state.local_info.id.clone(),
+        display_name: state.local_info.name.clone(),
+        color: state.local_info.color.clone(),
+        seq: udp::next_seq(),
+        event: PointerEvent::Goodbye,
+    };
+    for node in nodes {
+        if node.is_self || node.ip == "127.0.0.1" || node.ip.is_empty() {
+            continue;
+        }
+        let target = format!("{}:45454", node.ip);
+        let _ = udp::send_cursor_packet(&target, &packet).await;
+    }
+}
+
 #[tauri::command]
-fn stop_service(app: AppHandle, state: State<'_, AppState>) {
+async fn stop_service(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    broadcast_goodbye(&state).await;
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
+    Ok(())
 }
 
 #[tauri::command]
 async fn exit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    broadcast_goodbye(&state).await;
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
@@ -207,6 +229,11 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     let _ = ov.show();
                     std::thread::sleep(std::time::Duration::from_millis(80));
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = ov.set_decorations(false);
+                        let _ = ov.set_fullscreen(true);
+                    }
                     let _ = ov.set_always_on_top(true);
                     if let Err(err) = ov.set_ignore_cursor_events(true) {
                         log::warn!("Overlay click-through ayarlanamadı: {}", err);

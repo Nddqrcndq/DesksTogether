@@ -10,6 +10,7 @@ pub enum PointerEvent {
     ButtonUp { button: u8 },
     KeyPress { keycode: u32 },
     KeyRelease { keycode: u32 },
+    Goodbye,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
