@@ -23,17 +23,36 @@ jobs:
       - name: Bağımlılıkları yükle
         run: npm install
 
-      - name: Windows ikonlarını üret
+      - name: İkonları üret
         run: npx tauri icon src-tauri/icons/icon.png
 
+      - name: tauri.conf.json ikon listesini ekle
+        shell: bash
+        run: |
+          node -e '
+          const fs = require("fs");
+          const p = "src-tauri/tauri.conf.json";
+          const c = JSON.parse(fs.readFileSync(p, "utf8"));
+          c.bundle.icon = [
+            "icons/32x32.png",
+            "icons/128x128.png",
+            "icons/128x128@2x.png",
+            "icons/icon.ico",
+            "icons/icon.png"
+          ];
+          fs.writeFileSync(p, JSON.stringify(c, null, 2));
+          '
+
       - name: Windows uygulamasını derle
-        run: npm run tauri build -- --no-bundle
+        run: npm run tauri build -- --bundles msi
 
       - name: Windows çıktısını yükle
         uses: actions/upload-artifact@v4
         with:
           name: DesksTogether-Windows
-          path: src-tauri/target/release/deskstogether.exe
+          path: |
+            src-tauri/target/release/deskstogether.exe
+            src-tauri/target/release/bundle/msi/*.msi
 
   build-linux:
     runs-on: ubuntu-22.04
@@ -60,8 +79,25 @@ jobs:
       - name: Bağımlılıkları yükle
         run: npm install
 
-      - name: Linux ikonlarını üret
+      - name: İkonları üret
         run: npx tauri icon src-tauri/icons/icon.png
+
+      - name: tauri.conf.json ikon listesini ekle
+        shell: bash
+        run: |
+          node -e '
+          const fs = require("fs");
+          const p = "src-tauri/tauri.conf.json";
+          const c = JSON.parse(fs.readFileSync(p, "utf8"));
+          c.bundle.icon = [
+            "icons/32x32.png",
+            "icons/128x128.png",
+            "icons/128x128@2x.png",
+            "icons/icon.ico",
+            "icons/icon.png"
+          ];
+          fs.writeFileSync(p, JSON.stringify(c, null, 2));
+          '
 
       - name: Linux AppImage derle
         env:
