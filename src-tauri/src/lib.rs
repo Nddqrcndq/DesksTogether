@@ -87,7 +87,7 @@ fn stop_service(app: AppHandle, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
-async fn exit_app(app: AppHandle, state: State<'_, AppState>) {
+async fn exit_app(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
@@ -97,6 +97,7 @@ async fn exit_app(app: AppHandle, state: State<'_, AppState>) {
         let _ = overlay.close();
     }
     app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
