@@ -50,6 +50,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DesksTogether-Windows
+          if-no-files-found: error
           path: |
             src-tauri/target/release/deskstogether.exe
             src-tauri/target/release/bundle/msi/*.msi
@@ -109,4 +110,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: DesksTogether-Linux-AppImage
+          if-no-files-found: error
           path: src-tauri/target/release/bundle/appimage/*.AppImage
