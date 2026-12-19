@@ -28,6 +28,8 @@ pub async fn start_udp_listener(
 
     tokio::spawn(async move {
         let mut buf = [0u8; 2048];
+        let mut last_peer_pos: HashMap<String, (i32, i32)> = HashMap::new();
+
         while active_flag.load(Ordering::Relaxed) {
             match tokio::time::timeout(Duration::from_millis(250), socket.recv_from(&mut buf)).await {
                 Ok(Ok((len, _peer))) => {
@@ -37,7 +39,8 @@ pub async fn start_udp_listener(
                         }
                         match packet.event {
                             PointerEvent::Move { x, y } => {
-                                eprintln!("[UDP RX] {} ({:.0}, {:.0})", packet.display_name, x, y);
+                                eprintln!("[UDP RX] Ping {} ({:.0}, {:.0})", packet.display_name, x, y);
+                                last_peer_pos.insert(packet.node_id.clone(), (x as i32, y as i32));
                                 let payload = RemoteCursorPayload {
                                     node_id: packet.node_id,
                                     name: packet.display_name,
@@ -50,7 +53,8 @@ pub async fn start_udp_listener(
                             PointerEvent::Enter { edge, ratio } => {
                                 if let Some(e) = ScreenEdge::from_u8(edge) {
                                     let (x, y) = entry_coords(e, ratio, screen_w, screen_h);
-                                    let _ = backend.inject_move(x, y);
+                                    eprintln!("[UDP RX] Enter {} at ({}, {})", packet.display_name, x, y);
+                                    last_peer_pos.insert(packet.node_id.clone(), (x, y));
                                     let payload = RemoteCursorPayload {
                                         node_id: packet.node_id,
                                         name: packet.display_name,
@@ -63,7 +67,7 @@ pub async fn start_udp_listener(
                             }
                             PointerEvent::MoveNormalized { nx, ny } => {
                                 let (x, y) = denormalize_coords(nx, ny, screen_w, screen_h);
-                                let _ = backend.inject_move(x, y);
+                                last_peer_pos.insert(packet.node_id.clone(), (x, y));
                                 let payload = RemoteCursorPayload {
                                     node_id: packet.node_id,
                                     name: packet.display_name,
@@ -74,6 +78,8 @@ pub async fn start_udp_listener(
                                 let _ = app.emit_to("overlay", "remote-cursor", payload);
                             }
                             PointerEvent::Leave => {
+                                eprintln!("[UDP RX] Leave {}", packet.display_name);
+                                last_peer_pos.remove(&packet.node_id);
                                 let _ = app.emit_to(
                                     "overlay",
                                     "remote-cursor-clear",
@@ -81,9 +87,15 @@ pub async fn start_udp_listener(
                                 );
                             }
                             PointerEvent::ButtonDown { button } => {
+                                if let Some(&(px, py)) = last_peer_pos.get(&packet.node_id) {
+                                    let _ = backend.warp_cursor(px, py);
+                                }
                                 let _ = backend.inject_click(button, true);
                             }
                             PointerEvent::ButtonUp { button } => {
+                                if let Some(&(px, py)) = last_peer_pos.get(&packet.node_id) {
+                                    let _ = backend.warp_cursor(px, py);
+                                }
                                 let _ = backend.inject_click(button, false);
                             }
                             PointerEvent::KeyPress { keycode } => {
@@ -94,6 +106,7 @@ pub async fn start_udp_listener(
                             }
                             PointerEvent::Goodbye => {
                                 eprintln!("[UDP RX] Goodbye from {}", packet.node_id);
+                                last_peer_pos.remove(&packet.node_id);
                                 known_peers.write().await.remove(&packet.node_id);
                                 let _ = app.emit("peer-removed", packet.node_id.clone());
                                 let _ = app.emit_to(

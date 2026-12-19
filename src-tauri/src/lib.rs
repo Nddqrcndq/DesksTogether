@@ -19,6 +19,7 @@ pub struct AppState {
     pub room_active: Arc<AtomicBool>,
     pub stream_running: Arc<AtomicBool>,
     pub remote_release_req: Arc<AtomicBool>,
+    pub remote_session: edge_router::SharedRemoteSession,
     pub topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
     pub known_peers: Arc<RwLock<HashMap<String, String>>>,
     pub local_info: LocalDeviceInfo,
@@ -88,6 +89,7 @@ async fn start_service(
         app,
         state.backend.clone(),
         state.topology.clone(),
+        state.remote_session.clone(),
         state.local_info.clone(),
         udp_port,
         state.room_active.clone(),
@@ -189,6 +191,106 @@ fn release_remote_control(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+async fn send_remote_move_delta(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dx: f32,
+    dy: f32,
+) -> Result<(), String> {
+    let mut should_leave = false;
+    let mut target_addr = String::new();
+    let mut next_pos = (0.0f32, 0.0f32);
+
+    {
+        let mut guard = state.remote_session.write().await;
+        if let Some(ref mut rem) = *guard {
+            rem.nx += dx / rem.target_w.max(1) as f32;
+            rem.ny += dy / rem.target_h.max(1) as f32;
+
+            let can_return = rem.entered_at.elapsed() > std::time::Duration::from_millis(220);
+            let returning = can_return && match rem.entry_edge {
+                edge_router::ScreenEdge::Left => rem.nx < 0.0,
+                edge_router::ScreenEdge::Right => rem.nx > 1.0,
+                edge_router::ScreenEdge::Top => rem.ny < 0.0,
+                edge_router::ScreenEdge::Bottom => rem.ny > 1.0,
+            };
+
+            if returning {
+                should_leave = true;
+            } else {
+                rem.nx = rem.nx.clamp(0.0, 1.0);
+                rem.ny = rem.ny.clamp(0.0, 1.0);
+                target_addr = rem.target_addr.clone();
+                next_pos = (rem.nx, rem.ny);
+            }
+        } else {
+            return Ok(());
+        }
+    }
+
+    if should_leave {
+        state.remote_release_req.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+
+    if !target_addr.is_empty() {
+        edge_router::send_event(
+            &target_addr,
+            &state.local_info,
+            PointerEvent::MoveNormalized {
+                nx: next_pos.0,
+                ny: next_pos.1,
+            },
+        )
+        .await;
+    }
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_remote_click(
+    state: State<'_, AppState>,
+    button: u8,
+    pressed: bool,
+) -> Result<(), String> {
+    let target_addr = {
+        let guard = state.remote_session.read().await;
+        guard.as_ref().map(|r| r.target_addr.clone())
+    };
+    if let Some(addr) = target_addr {
+        let ev = if pressed {
+            PointerEvent::ButtonDown { button }
+        } else {
+            PointerEvent::ButtonUp { button }
+        };
+        edge_router::send_event(&addr, &state.local_info, ev).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_remote_key(
+    state: State<'_, AppState>,
+    keycode: u32,
+    pressed: bool,
+) -> Result<(), String> {
+    let target_addr = {
+        let guard = state.remote_session.read().await;
+        guard.as_ref().map(|r| r.target_addr.clone())
+    };
+    if let Some(addr) = target_addr {
+        let ev = if pressed {
+            PointerEvent::KeyPress { keycode }
+        } else {
+            PointerEvent::KeyRelease { keycode }
+        };
+        edge_router::send_event(&addr, &state.local_info, ev).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn send_test_cursor(
     state: State<'_, AppState>,
     target_addr: String,
@@ -247,6 +349,7 @@ pub fn run() {
     let room_active = Arc::new(AtomicBool::new(false));
     let stream_running = Arc::new(AtomicBool::new(false));
     let remote_release_req = Arc::new(AtomicBool::new(false));
+    let remote_session: edge_router::SharedRemoteSession = Arc::new(RwLock::new(None));
     let topology = Arc::new(RwLock::new(Vec::new()));
     let known_peers = Arc::new(RwLock::new(HashMap::new()));
 
@@ -256,6 +359,7 @@ pub fn run() {
             room_active,
             stream_running,
             remote_release_req,
+            remote_session,
             topology,
             known_peers,
             local_info,
@@ -308,6 +412,9 @@ pub fn run() {
             start_cursor_stream,
             stop_cursor_stream,
             release_remote_control,
+            send_remote_move_delta,
+            send_remote_click,
+            send_remote_key,
             send_test_cursor,
             update_topology
         ])

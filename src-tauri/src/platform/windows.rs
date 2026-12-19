@@ -6,7 +6,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTUP, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+    GetCursorPos, GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN,
 };
 
 use crate::platform::{BackendStatus, InputBackend, PlatformError};
@@ -180,6 +180,14 @@ impl InputBackend for WindowsBackend {
         };
         unsafe {
             SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        }
+        Ok(())
+    }
+
+    fn warp_cursor(&self, x: i32, y: i32) -> Result<(), PlatformError> {
+        unsafe {
+            SetCursorPos(x, y)
+                .map_err(|e| PlatformError::Io(format!("SetCursorPos hatası: {}", e)))?;
         }
         Ok(())
     }

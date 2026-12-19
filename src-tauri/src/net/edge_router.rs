@@ -46,6 +46,20 @@ impl ScreenEdge {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ActiveRemoteSession {
+    pub target_addr: String,
+    pub target_name: String,
+    pub entry_edge: ScreenEdge,
+    pub target_w: u32,
+    pub target_h: u32,
+    pub nx: f32,
+    pub ny: f32,
+    pub entered_at: Instant,
+}
+
+pub type SharedRemoteSession = Arc<RwLock<Option<ActiveRemoteSession>>>;
+
 pub fn normalize_coords(x: i32, y: i32, width: u32, height: u32) -> (f32, f32) {
     let w = (width.max(1) - 1).max(1) as f32;
     let h = (height.max(1) - 1).max(1) as f32;
@@ -81,12 +95,25 @@ pub fn entry_coords(edge: ScreenEdge, ratio: f32, target_w: u32, target_h: u32) 
     let w = target_w.max(1) as i32;
     let h = target_h.max(1) as i32;
     let r = ratio.clamp(0.0, 1.0);
-    let pad = 8;
+    let pad = 10;
     match edge {
         ScreenEdge::Left => (pad, (r * (h - 1) as f32).round() as i32),
         ScreenEdge::Right => ((w - 1 - pad).max(0), (r * (h - 1) as f32).round() as i32),
         ScreenEdge::Top => ((r * (w - 1) as f32).round() as i32, pad),
         ScreenEdge::Bottom => ((r * (w - 1) as f32).round() as i32, (h - 1 - pad).max(0)),
+    }
+}
+
+pub fn return_coords(edge: ScreenEdge, ratio: f32, local_w: u32, local_h: u32) -> (i32, i32) {
+    let w = local_w.max(1) as i32;
+    let h = local_h.max(1) as i32;
+    let r = ratio.clamp(0.0, 1.0);
+    let inset = 40;
+    match edge {
+        ScreenEdge::Left => (inset.min(w - 1), (r * (h - 1) as f32).round() as i32),
+        ScreenEdge::Right => ((w - 1 - inset).max(0), (r * (h - 1) as f32).round() as i32),
+        ScreenEdge::Top => ((r * (w - 1) as f32).round() as i32, inset.min(h - 1)),
+        ScreenEdge::Bottom => ((r * (w - 1) as f32).round() as i32, (h - 1 - inset).max(0)),
     }
 }
 
@@ -97,7 +124,7 @@ pub fn find_neighbor<'a>(
     let self_node = nodes.iter().find(|n| n.is_self)?;
     let card_w = 200.0;
     let card_h = 120.0;
-    let tol = 30.0;
+    let tol = 35.0;
 
     nodes
         .iter()
@@ -127,144 +154,96 @@ pub fn find_neighbor<'a>(
         })
 }
 
-fn set_local_cursor_hidden(app: &AppHandle, hidden: bool) {
+pub fn set_local_cursor_hidden(app: &AppHandle, hidden: bool) {
     let _ = app.emit_to("overlay", "local-cursor-hidden", hidden);
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.set_ignore_cursor_events(!hidden);
+        if hidden {
+            let _ = overlay.set_focus();
+        }
     }
 }
 
-struct ActiveRemote {
-    target_addr: String,
-    entry_edge: ScreenEdge,
-    target_w: u32,
-    target_h: u32,
-    nx: f32,
-    ny: f32,
-    skip_ticks: u8,
+pub async fn send_event(
+    target_addr: &str,
+    local_info: &LocalDeviceInfo,
+    event: PointerEvent,
+) {
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
+        return;
+    };
+    let packet = CursorPacket {
+        version: PROTOCOL_VERSION,
+        node_id: local_info.id.clone(),
+        display_name: local_info.name.clone(),
+        color: local_info.color.clone(),
+        seq: next_seq(),
+        event,
+    };
+    if let Ok(bytes) = bincode::serialize(&packet) {
+        let _ = socket.send_to(&bytes, target_addr).await;
+    }
+}
+
+pub async fn release_session(
+    app: &AppHandle,
+    backend: &Arc<dyn InputBackend>,
+    local_info: &LocalDeviceInfo,
+    session_store: &SharedRemoteSession,
+) {
+    let maybe_rem = session_store.write().await.take();
+    if let Some(rem) = maybe_rem {
+        let (local_w, local_h) = backend.get_screen_size();
+        let ratio = match rem.entry_edge {
+            ScreenEdge::Left | ScreenEdge::Right => rem.ny.clamp(0.0, 1.0),
+            ScreenEdge::Top | ScreenEdge::Bottom => rem.nx.clamp(0.0, 1.0),
+        };
+        let home_edge = rem.entry_edge.opposite();
+        let (hx, hy) = return_coords(home_edge, ratio, local_w, local_h);
+
+        set_local_cursor_hidden(app, false);
+        let _ = backend.warp_cursor(hx, hy);
+        send_event(&rem.target_addr, local_info, PointerEvent::Leave).await;
+
+        let _ = app.emit(
+            "edge-control-changed",
+            EdgeControlPayload {
+                active: false,
+                target_name: None,
+            },
+        );
+    } else {
+        set_local_cursor_hidden(app, false);
+    }
 }
 
 pub fn spawn_edge_router(
     app: AppHandle,
     backend: Arc<dyn InputBackend>,
     topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
+    session_store: SharedRemoteSession,
     local_info: LocalDeviceInfo,
     udp_port: u16,
     room_active: Arc<AtomicBool>,
     remote_release_req: Arc<AtomicBool>,
 ) {
     tokio::spawn(async move {
-        let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
-            log::warn!("Edge router UDP soketi açılamadı.");
-            return;
-        };
-
         let (local_w, local_h) = backend.get_screen_size();
-        let anchor_x = (local_w as i32) / 2;
-        let anchor_y = (local_h as i32) / 2;
-
-        let mut active: Option<ActiveRemote> = None;
         let mut cooldown_until = Instant::now();
-        let mut interval = tokio::time::interval(Duration::from_millis(16));
+        let mut interval = tokio::time::interval(Duration::from_millis(20));
 
         while room_active.load(Ordering::Relaxed) {
             interval.tick().await;
 
             if remote_release_req.swap(false, Ordering::Relaxed) {
-                if let Some(rem) = active.take() {
-                    set_local_cursor_hidden(&app, false);
-                    let home_edge = rem.entry_edge.opposite();
-                    let ratio = match rem.entry_edge {
-                        ScreenEdge::Left | ScreenEdge::Right => rem.ny.clamp(0.0, 1.0),
-                        ScreenEdge::Top | ScreenEdge::Bottom => rem.nx.clamp(0.0, 1.0),
-                    };
-                    let (hx, hy) = entry_coords(home_edge, ratio, local_w, local_h);
-                    let _ = backend.warp_cursor(hx, hy);
-                    send_event(&socket, &rem.target_addr, &local_info, PointerEvent::Leave).await;
-                    let _ = app.emit(
-                        "edge-control-changed",
-                        EdgeControlPayload {
-                            active: false,
-                            target_name: None,
-                        },
-                    );
-                }
-                cooldown_until = Instant::now() + Duration::from_millis(450);
+                release_session(&app, &backend, &local_info, &session_store).await;
+                cooldown_until = Instant::now() + Duration::from_millis(650);
                 continue;
             }
 
-            if let Some(ref mut rem) = active {
-                let (dx, dy) = if let Some((raw_dx, raw_dy)) = backend.take_delta() {
-                    // Pure raw hardware deltas (Wayland evdev): zero warp, zero drift!
-                    (raw_dx, raw_dy)
-                } else {
-                    // Windows / X11: guarded anchor warp
-                    if rem.skip_ticks > 0 {
-                        rem.skip_ticks -= 1;
-                        continue;
-                    }
-                    let Ok((cx, cy)) = backend.get_cursor_pos() else {
-                        continue;
-                    };
-                    let ddx = cx - anchor_x;
-                    let ddy = cy - anchor_y;
-                    if ddx != 0 || ddy != 0 {
-                        let _ = backend.warp_cursor(anchor_x, anchor_y);
-                    }
-                    (ddx, ddy)
-                };
-
-                if dx == 0 && dy == 0 {
-                    continue;
-                }
-
-                let dnx = dx as f32 / rem.target_w.max(1) as f32;
-                let dny = dy as f32 / rem.target_h.max(1) as f32;
-                rem.nx += dnx;
-                rem.ny += dny;
-
-                let returning = match rem.entry_edge {
-                    ScreenEdge::Left => rem.nx < 0.0,
-                    ScreenEdge::Right => rem.nx > 1.0,
-                    ScreenEdge::Top => rem.ny < 0.0,
-                    ScreenEdge::Bottom => rem.ny > 1.0,
-                };
-
-                if returning {
-                    let ratio = match rem.entry_edge {
-                        ScreenEdge::Left | ScreenEdge::Right => rem.ny.clamp(0.0, 1.0),
-                        ScreenEdge::Top | ScreenEdge::Bottom => rem.nx.clamp(0.0, 1.0),
-                    };
-                    let home_edge = rem.entry_edge.opposite();
-                    let (hx, hy) = entry_coords(home_edge, ratio, local_w, local_h);
-                    let addr = rem.target_addr.clone();
-                    active = None;
-                    set_local_cursor_hidden(&app, false);
-                    let _ = backend.warp_cursor(hx, hy);
-                    let _ = backend.take_delta();
-                    cooldown_until = Instant::now() + Duration::from_millis(350);
-                    send_event(&socket, &addr, &local_info, PointerEvent::Leave).await;
-                    let _ = app.emit(
-                        "edge-control-changed",
-                        EdgeControlPayload {
-                            active: false,
-                            target_name: None,
-                        },
-                    );
-                } else {
-                    rem.nx = rem.nx.clamp(0.0, 1.0);
-                    rem.ny = rem.ny.clamp(0.0, 1.0);
-                    send_event(
-                        &socket,
-                        &rem.target_addr,
-                        &local_info,
-                        PointerEvent::MoveNormalized {
-                            nx: rem.nx,
-                            ny: rem.ny,
-                        },
-                    )
-                    .await;
-                }
+            // While controlling a remote screen, Overlay.tsx handles movement, clicks, and keys
+            // cleanly with zero warp drift!
+            if session_store.read().await.is_some() {
                 continue;
             }
 
@@ -290,15 +269,24 @@ pub fn spawn_edge_router(
                     let target_h = neighbor.height.max(1);
                     drop(nodes);
 
-                    // Flush any accumulated deltas before taking control
-                    let _ = backend.take_delta();
-                    set_local_cursor_hidden(&app, true);
-                    if backend.take_delta().is_none() {
-                        let _ = backend.warp_cursor(anchor_x, anchor_y);
-                    }
+                    eprintln!(
+                        "[EDGE] Exiting {:?} (ratio {:.2}) -> {} ({}) entering {:?}",
+                        edge, ratio, target_name, target_addr, entry_edge
+                    );
 
+                    *session_store.write().await = Some(ActiveRemoteSession {
+                        target_addr: target_addr.clone(),
+                        target_name: target_name.clone(),
+                        entry_edge,
+                        target_w,
+                        target_h,
+                        nx,
+                        ny,
+                        entered_at: Instant::now(),
+                    });
+
+                    set_local_cursor_hidden(&app, true);
                     send_event(
-                        &socket,
                         &target_addr,
                         &local_info,
                         PointerEvent::Enter {
@@ -315,49 +303,10 @@ pub fn spawn_edge_router(
                             target_name: Some(target_name),
                         },
                     );
-
-                    active = Some(ActiveRemote {
-                        target_addr,
-                        entry_edge,
-                        target_w,
-                        target_h,
-                        nx,
-                        ny,
-                        skip_ticks: 2,
-                    });
                 }
             }
         }
 
-        if let Some(rem) = active.take() {
-            set_local_cursor_hidden(&app, false);
-            send_event(&socket, &rem.target_addr, &local_info, PointerEvent::Leave).await;
-            let _ = app.emit(
-                "edge-control-changed",
-                EdgeControlPayload {
-                    active: false,
-                    target_name: None,
-                },
-            );
-        }
+        release_session(&app, &backend, &local_info, &session_store).await;
     });
-}
-
-async fn send_event(
-    socket: &UdpSocket,
-    target_addr: &str,
-    local_info: &LocalDeviceInfo,
-    event: PointerEvent,
-) {
-    let packet = CursorPacket {
-        version: PROTOCOL_VERSION,
-        node_id: local_info.id.clone(),
-        display_name: local_info.name.clone(),
-        color: local_info.color.clone(),
-        seq: next_seq(),
-        event,
-    };
-    if let Ok(bytes) = bincode::serialize(&packet) {
-        let _ = socket.send_to(&bytes, target_addr).await;
-    }
 }
