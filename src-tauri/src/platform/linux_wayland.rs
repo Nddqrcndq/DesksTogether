@@ -96,6 +96,9 @@ fn create_virtual_pointer() -> Result<VirtualDevice, String> {
     keys.insert(KeyCode::BTN_LEFT);
     keys.insert(KeyCode::BTN_RIGHT);
     keys.insert(KeyCode::BTN_MIDDLE);
+    for code in 1u16..=248 {
+        keys.insert(KeyCode::new(code));
+    }
 
     let builder = VirtualDevice::builder().map_err(|e| e.to_string())?;
     let builder = builder.name(VIRTUAL_DEVICE_NAME);
@@ -284,10 +287,11 @@ impl InputBackend for WaylandBackend {
             ));
         }
 
+        // Standard wire button codes: 1=Left, 2=Middle, 3=Right
         let key = match button {
-            0 => KeyCode::BTN_LEFT,
-            1 => KeyCode::BTN_MIDDLE,
-            2 => KeyCode::BTN_RIGHT,
+            1 => KeyCode::BTN_LEFT,
+            2 => KeyCode::BTN_MIDDLE,
+            3 => KeyCode::BTN_RIGHT,
             _ => KeyCode::BTN_LEFT,
         };
 
@@ -300,6 +304,29 @@ impl InputBackend for WaylandBackend {
             .ok_or_else(|| PlatformError::Unavailable("uinput aygıtı aktif değil".into()))?;
 
         let event = InputEvent::new(EventType::KEY.0, key.0, if pressed { 1 } else { 0 });
+        dev.emit(&[event])
+            .map_err(|e| PlatformError::Io(e.to_string()))
+    }
+
+    fn inject_key(&self, keycode: u32, pressed: bool) -> Result<(), PlatformError> {
+        if !self.uinput_ready {
+            return Err(PlatformError::PermissionDenied(
+                "/dev/uinput yazılabilir değil".into(),
+            ));
+        }
+        if keycode == 0 || keycode > 248 {
+            return Ok(());
+        }
+
+        let mut guard = self
+            .virtual_device
+            .lock()
+            .map_err(|_| PlatformError::Io("uinput kilidi alınamadı".into()))?;
+        let dev = guard
+            .as_mut()
+            .ok_or_else(|| PlatformError::Unavailable("uinput aygıtı aktif değil".into()))?;
+
+        let event = InputEvent::new(EventType::KEY.0, keycode as u16, if pressed { 1 } else { 0 });
         dev.emit(&[event])
             .map_err(|e| PlatformError::Io(e.to_string()))
     }

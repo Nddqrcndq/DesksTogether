@@ -33,6 +33,12 @@ pub trait InputBackend: Send + Sync {
     fn get_cursor_pos(&self) -> Result<(i32, i32), PlatformError>;
     fn inject_move(&self, x: i32, y: i32) -> Result<(), PlatformError>;
     fn inject_click(&self, button: u8, pressed: bool) -> Result<(), PlatformError>;
+    fn inject_key(&self, _keycode: u32, _pressed: bool) -> Result<(), PlatformError> {
+        Ok(())
+    }
+    fn warp_cursor(&self, x: i32, y: i32) -> Result<(), PlatformError> {
+        self.inject_move(x, y)
+    }
 }
 
 pub fn detect_backend() -> Box<dyn InputBackend> {

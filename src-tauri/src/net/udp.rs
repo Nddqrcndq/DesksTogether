@@ -1,11 +1,12 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
+use crate::net::edge_router::{denormalize_coords, entry_coords, ScreenEdge};
 use crate::net::protocol::{CursorPacket, PointerEvent, RemoteCursorPayload, PROTOCOL_VERSION};
 use crate::platform::InputBackend;
 
@@ -22,6 +23,8 @@ pub async fn start_udp_listener(
     let socket = UdpSocket::bind(&bind_addr)
         .await
         .map_err(|e| format!("UDP bind hatası ({}): {}", bind_addr, e))?;
+
+    let (screen_w, screen_h) = backend.get_screen_size();
 
     tokio::spawn(async move {
         let mut buf = [0u8; 2048];
@@ -44,17 +47,60 @@ pub async fn start_udp_listener(
                                 };
                                 let _ = app.emit_to("overlay", "remote-cursor", payload);
                             }
+                            PointerEvent::Enter { edge, ratio } => {
+                                if let Some(e) = ScreenEdge::from_u8(edge) {
+                                    let (x, y) = entry_coords(e, ratio, screen_w, screen_h);
+                                    let _ = backend.inject_move(x, y);
+                                    let payload = RemoteCursorPayload {
+                                        node_id: packet.node_id,
+                                        name: packet.display_name,
+                                        color: packet.color,
+                                        x: x as f32,
+                                        y: y as f32,
+                                    };
+                                    let _ = app.emit_to("overlay", "remote-cursor", payload);
+                                }
+                            }
+                            PointerEvent::MoveNormalized { nx, ny } => {
+                                let (x, y) = denormalize_coords(nx, ny, screen_w, screen_h);
+                                let _ = backend.inject_move(x, y);
+                                let payload = RemoteCursorPayload {
+                                    node_id: packet.node_id,
+                                    name: packet.display_name,
+                                    color: packet.color,
+                                    x: x as f32,
+                                    y: y as f32,
+                                };
+                                let _ = app.emit_to("overlay", "remote-cursor", payload);
+                            }
+                            PointerEvent::Leave => {
+                                let _ = app.emit_to(
+                                    "overlay",
+                                    "remote-cursor-clear",
+                                    Some(packet.node_id),
+                                );
+                            }
                             PointerEvent::ButtonDown { button } => {
                                 let _ = backend.inject_click(button, true);
                             }
                             PointerEvent::ButtonUp { button } => {
                                 let _ = backend.inject_click(button, false);
                             }
+                            PointerEvent::KeyPress { keycode } => {
+                                let _ = backend.inject_key(keycode, true);
+                            }
+                            PointerEvent::KeyRelease { keycode } => {
+                                let _ = backend.inject_key(keycode, false);
+                            }
                             PointerEvent::Goodbye => {
                                 eprintln!("[UDP RX] Goodbye from {}", packet.node_id);
                                 known_peers.write().await.remove(&packet.node_id);
                                 let _ = app.emit("peer-removed", packet.node_id.clone());
-                                let _ = app.emit_to("overlay", "remote-cursor-clear", Some(packet.node_id));
+                                let _ = app.emit_to(
+                                    "overlay",
+                                    "remote-cursor-clear",
+                                    Some(packet.node_id),
+                                );
                             }
                             _ => {}
                         }

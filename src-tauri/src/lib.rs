@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 
 use crate::net::discovery;
+use crate::net::edge_router;
 use crate::net::protocol::{CursorPacket, LocalDeviceInfo, PointerEvent, ScreenNodeDto, PROTOCOL_VERSION};
 use crate::net::tcp;
 use crate::net::udp;
@@ -17,6 +18,7 @@ pub struct AppState {
     pub backend: Arc<dyn InputBackend>,
     pub room_active: Arc<AtomicBool>,
     pub stream_running: Arc<AtomicBool>,
+    pub remote_release_req: Arc<AtomicBool>,
     pub topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
     pub known_peers: Arc<RwLock<HashMap<String, String>>>,
     pub local_info: LocalDeviceInfo,
@@ -70,7 +72,7 @@ async fn start_service(
     }
 
     if let Err(err) = discovery::start_mdns(
-        app,
+        app.clone(),
         state.local_info.clone(),
         udp_port,
         state.room_active.clone(),
@@ -79,6 +81,16 @@ async fn start_service(
         state.room_active.store(false, Ordering::Relaxed);
         return Err(err);
     }
+
+    edge_router::spawn_edge_router(
+        app,
+        state.backend.clone(),
+        state.topology.clone(),
+        state.local_info.clone(),
+        udp_port,
+        state.room_active.clone(),
+        state.remote_release_req.clone(),
+    );
 
     Ok(())
 }
@@ -165,6 +177,11 @@ fn stop_cursor_stream(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn release_remote_control(state: State<'_, AppState>) {
+    state.remote_release_req.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
 async fn send_test_cursor(
     state: State<'_, AppState>,
     target_addr: String,
@@ -221,6 +238,7 @@ pub fn run() {
 
     let room_active = Arc::new(AtomicBool::new(false));
     let stream_running = Arc::new(AtomicBool::new(false));
+    let remote_release_req = Arc::new(AtomicBool::new(false));
     let topology = Arc::new(RwLock::new(Vec::new()));
     let known_peers = Arc::new(RwLock::new(HashMap::new()));
 
@@ -229,6 +247,7 @@ pub fn run() {
             backend,
             room_active,
             stream_running,
+            remote_release_req,
             topology,
             known_peers,
             local_info,
@@ -280,6 +299,7 @@ pub fn run() {
             start_mdns_service,
             start_cursor_stream,
             stop_cursor_stream,
+            release_remote_control,
             send_test_cursor,
             update_topology
         ])
