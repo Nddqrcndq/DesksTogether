@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use tokio::sync::RwLock;
 use tauri::{AppHandle, Emitter};
 
 use crate::net::protocol::{DiscoveredPeer, LocalDeviceInfo, PROTOCOL_VERSION};
@@ -43,6 +44,7 @@ pub fn start_mdns(
     local: LocalDeviceInfo,
     port: u16,
     active_flag: Arc<AtomicBool>,
+    known_peers: Arc<RwLock<HashMap<String, String>>>,
 ) -> Result<(), String> {
     let mdns = ServiceDaemon::new().map_err(|e| format!("mDNS başlatılamadı: {}", e))?;
 
@@ -159,12 +161,18 @@ pub fn start_mdns(
                     };
 
                     fullname_to_id.insert(info.get_fullname().to_string(), peer.id.clone());
+                    if let Ok(mut map) = known_peers.try_write() {
+                        map.insert(peer.id.clone(), peer.ip.clone());
+                    }
                     let _ = app.emit("peer-discovered", peer);
                 }
                 Ok(ServiceEvent::ServiceRemoved(_ty, fullname)) => {
                     let removed_id = fullname_to_id
                         .remove(&fullname)
                         .unwrap_or(fullname);
+                    if let Ok(mut map) = known_peers.try_write() {
+                        map.remove(&removed_id);
+                    }
                     let _ = app.emit("peer-removed", removed_id);
                 }
                 Ok(_) => {}

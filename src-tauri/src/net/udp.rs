@@ -1,8 +1,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::net::UdpSocket;
+use tokio::sync::RwLock;
 
 use crate::net::protocol::{CursorPacket, PointerEvent, RemoteCursorPayload, PROTOCOL_VERSION};
 use crate::platform::InputBackend;
@@ -14,6 +16,7 @@ pub async fn start_udp_listener(
     backend: Arc<dyn InputBackend>,
     port: u16,
     active_flag: Arc<AtomicBool>,
+    known_peers: Arc<RwLock<HashMap<String, String>>>,
 ) -> Result<(), String> {
     let bind_addr = format!("0.0.0.0:{}", port);
     let socket = UdpSocket::bind(&bind_addr)
@@ -48,6 +51,8 @@ pub async fn start_udp_listener(
                                 let _ = backend.inject_click(button, false);
                             }
                             PointerEvent::Goodbye => {
+                                eprintln!("[UDP RX] Goodbye from {}", packet.node_id);
+                                known_peers.write().await.remove(&packet.node_id);
                                 let _ = app.emit("peer-removed", packet.node_id.clone());
                                 let _ = app.emit_to("overlay", "remote-cursor-clear", Some(packet.node_id));
                             }

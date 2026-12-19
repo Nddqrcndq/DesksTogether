@@ -2,6 +2,7 @@ pub mod net;
 pub mod platform;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
@@ -17,6 +18,7 @@ pub struct AppState {
     pub room_active: Arc<AtomicBool>,
     pub stream_running: Arc<AtomicBool>,
     pub topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
+    pub known_peers: Arc<RwLock<HashMap<String, String>>>,
     pub local_info: LocalDeviceInfo,
 }
 
@@ -47,6 +49,7 @@ async fn start_service(
         state.backend.clone(),
         udp_port,
         state.room_active.clone(),
+        state.known_peers.clone(),
     )
     .await
     {
@@ -71,6 +74,7 @@ async fn start_service(
         state.local_info.clone(),
         udp_port,
         state.room_active.clone(),
+        state.known_peers.clone(),
     ) {
         state.room_active.store(false, Ordering::Relaxed);
         return Err(err);
@@ -80,7 +84,18 @@ async fn start_service(
 }
 
 async fn broadcast_goodbye(state: &AppState) {
-    let nodes = state.topology.read().await.clone();
+    let mut target_ips: HashSet<String> = HashSet::new();
+    for ip in state.known_peers.read().await.values() {
+        if !ip.is_empty() && ip != "127.0.0.1" {
+            target_ips.insert(ip.clone());
+        }
+    }
+    for node in state.topology.read().await.iter() {
+        if !node.is_self && !node.ip.is_empty() && node.ip != "127.0.0.1" {
+            target_ips.insert(node.ip.clone());
+        }
+    }
+
     let packet = CursorPacket {
         version: PROTOCOL_VERSION,
         node_id: state.local_info.id.clone(),
@@ -89,11 +104,8 @@ async fn broadcast_goodbye(state: &AppState) {
         seq: udp::next_seq(),
         event: PointerEvent::Goodbye,
     };
-    for node in nodes {
-        if node.is_self || node.ip == "127.0.0.1" || node.ip.is_empty() {
-            continue;
-        }
-        let target = format!("{}:45454", node.ip);
+    for ip in target_ips {
+        let target = format!("{}:45454", ip);
         let _ = udp::send_cursor_packet(&target, &packet).await;
     }
 }
@@ -126,7 +138,7 @@ fn start_mdns_service(app: AppHandle, state: State<'_, AppState>, port: u16) -> 
     if !state.room_active.load(Ordering::Relaxed) {
         state.room_active.store(true, Ordering::Relaxed);
     }
-    discovery::start_mdns(app, state.local_info.clone(), port, state.room_active.clone())
+    discovery::start_mdns(app, state.local_info.clone(), port, state.room_active.clone(), state.known_peers.clone())
 }
 
 #[tauri::command]
@@ -210,6 +222,7 @@ pub fn run() {
     let room_active = Arc::new(AtomicBool::new(false));
     let stream_running = Arc::new(AtomicBool::new(false));
     let topology = Arc::new(RwLock::new(Vec::new()));
+    let known_peers = Arc::new(RwLock::new(HashMap::new()));
 
     let app_result = tauri::Builder::default()
         .manage(AppState {
@@ -217,6 +230,7 @@ pub fn run() {
             room_active,
             stream_running,
             topology,
+            known_peers,
             local_info,
         })
         .setup(|app| {
@@ -229,10 +243,12 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     let _ = ov.show();
                     std::thread::sleep(std::time::Duration::from_millis(80));
-                    #[cfg(target_os = "windows")]
-                    {
-                        let _ = ov.set_decorations(false);
-                        let _ = ov.set_fullscreen(true);
+                    // Windows 11 DWM'de fullscreen + transparent pencere üstte boş başlık çubuğu
+                    // bıraktığı için fullscreen yerine sınır çerçevesiz tam ekran boyutlandırma kullanılır.
+                    let _ = ov.set_decorations(false);
+                    if let Ok(Some(monitor)) = ov.primary_monitor() {
+                        let _ = ov.set_position(*monitor.position());
+                        let _ = ov.set_size(*monitor.size());
                     }
                     let _ = ov.set_always_on_top(true);
                     if let Err(err) = ov.set_ignore_cursor_events(true) {
