@@ -238,9 +238,6 @@ async fn send_remote_click(
     button: u8,
     pressed: bool,
 ) -> Result<(), String> {
-    if current_ms() < state.inject_guard_ms.load(Ordering::Relaxed) {
-        return Ok(());
-    }
     let target_addr = {
         let guard = state.remote_session.read().await;
         guard.as_ref().map(|r| r.target_addr.clone())

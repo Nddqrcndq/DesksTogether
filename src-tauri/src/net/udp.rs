@@ -66,6 +66,7 @@ pub async fn start_udp_listener(
                             }
                             PointerEvent::Enter { edge, ratio } => {
                                 if let Some(ov) = app.get_webview_window("overlay") {
+                                    let _ = ov.set_always_on_top(false);
                                     let _ = ov.set_always_on_top(true);
                                 }
                                 if let Some(e) = ScreenEdge::from_u8(edge) {
@@ -94,7 +95,7 @@ pub async fn start_udp_listener(
                                 // If this peer is actively holding a mouse button (drag), move real OS cursor smoothly
                                 if let Some((ref drag_id, ref btns)) = active_drag_peer {
                                     if drag_id == &norm_id && !btns.is_empty() {
-                                        inject_guard_ms.store(now_ms() + 65, Ordering::Relaxed);
+                                        inject_guard_ms.store(now_ms() + 18, Ordering::Relaxed);
                                         let _ = backend.inject_move(x, y);
                                     }
                                 }
@@ -138,7 +139,7 @@ pub async fn start_udp_listener(
 
                                 if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
                                     let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                    inject_guard_ms.store(now_ms() + 75, Ordering::Relaxed);
+                                    inject_guard_ms.store(now_ms() + 18, Ordering::Relaxed);
                                     let _ = backend.click_at(px, py, button, true, false);
                                 } else {
                                     let _ = backend.inject_click(button, true);
@@ -150,7 +151,7 @@ pub async fn start_udp_listener(
                                 }
                                 if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
                                     let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                    inject_guard_ms.store(now_ms() + 75, Ordering::Relaxed);
+                                    inject_guard_ms.store(now_ms() + 18, Ordering::Relaxed);
                                     let _ = backend.click_at(px, py, button, false, false);
                                 } else {
                                     let _ = backend.inject_click(button, false);
@@ -174,9 +175,21 @@ pub async fn start_udp_listener(
                             }
                             PointerEvent::KeyPress { keycode } => {
                                 let _ = backend.inject_key(keycode, true);
+                                if keycode == 125 {
+                                    if let Some(ov) = app.get_webview_window("overlay") {
+                                        let _ = ov.set_always_on_top(false);
+                                        let _ = ov.set_always_on_top(true);
+                                    }
+                                }
                             }
                             PointerEvent::KeyRelease { keycode } => {
                                 let _ = backend.inject_key(keycode, false);
+                                if keycode == 125 {
+                                    if let Some(ov) = app.get_webview_window("overlay") {
+                                        let _ = ov.set_always_on_top(false);
+                                        let _ = ov.set_always_on_top(true);
+                                    }
+                                }
                             }
                             PointerEvent::Heartbeat => {}
                             PointerEvent::Goodbye => {

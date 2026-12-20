@@ -62,6 +62,7 @@ pub struct ActiveRemoteSession {
     pub ny: f32,
     pub entered_at: Instant,
     pub last_heartbeat_at: Instant,
+    pub return_ratio: Option<f32>,
 }
 
 pub type SharedRemoteSession = Arc<RwLock<Option<ActiveRemoteSession>>>;
@@ -247,10 +248,10 @@ pub async fn release_session(
     if let Some(rem) = maybe_rem {
         let local_w = screen_w.load(Ordering::Relaxed).max(1);
         let local_h = screen_h.load(Ordering::Relaxed).max(1);
-        let ratio = match rem.entry_edge {
+        let ratio = rem.return_ratio.unwrap_or_else(|| match rem.entry_edge {
             ScreenEdge::Left | ScreenEdge::Right => rem.ny.clamp(0.0, 1.0),
             ScreenEdge::Top | ScreenEdge::Bottom => rem.nx.clamp(0.0, 1.0),
-        };
+        });
         let home_edge = rem.entry_edge.opposite();
         let (hx, hy) = return_coords(home_edge, ratio, local_w, local_h);
 
@@ -328,6 +329,7 @@ pub async fn step_remote_move(
                         ny: rem.ny,
                     }
                 } else if next_node.is_self {
+                    rem.return_ratio = Some(mapped_ratio);
                     StepAction::ReturnHome
                 } else {
                     let old_addr = rem.target_addr.clone();
@@ -347,6 +349,7 @@ pub async fn step_remote_move(
                     rem.ny = nny;
                     rem.entered_at = Instant::now();
                     rem.last_heartbeat_at = Instant::now();
+                    rem.return_ratio = None;
 
                     StepAction::Hop {
                         old_addr,
@@ -429,7 +432,7 @@ pub fn spawn_edge_router(
         while room_active.load(Ordering::Relaxed) {
             interval.tick().await;
 
-            if last_topmost.elapsed() >= Duration::from_secs(3) {
+            if last_topmost.elapsed() >= Duration::from_millis(450) {
                 last_topmost = Instant::now();
                 if let Some(ov) = app.get_webview_window("overlay") {
                     let _ = ov.set_always_on_top(true);
@@ -536,6 +539,7 @@ pub fn spawn_edge_router(
                         ny,
                         entered_at: Instant::now(),
                         last_heartbeat_at: Instant::now(),
+                        return_ratio: None,
                     });
 
                     set_local_cursor_hidden(&app, true);
