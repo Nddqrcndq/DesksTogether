@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
@@ -29,6 +29,7 @@ pub async fn start_udp_listener(
     tokio::spawn(async move {
         let mut buf = [0u8; 2048];
         let mut last_peer_norm: HashMap<String, (f32, f32)> = HashMap::new();
+        let mut active_drag_peer: Option<(String, HashSet<u8>)> = None;
 
         while active_flag.load(Ordering::Relaxed) {
             match tokio::time::timeout(Duration::from_millis(250), socket.recv_from(&mut buf)).await {
@@ -39,15 +40,15 @@ pub async fn start_udp_listener(
                         }
                         let cur_w = screen_w.load(Ordering::Relaxed).max(1);
                         let cur_h = screen_h.load(Ordering::Relaxed).max(1);
+                        let norm_id = packet.node_id.trim().to_lowercase();
 
                         match packet.event {
                             PointerEvent::Move { x, y } => {
-                                eprintln!("[UDP RX] Ping {} ({:.0}, {:.0})", packet.display_name, x, y);
                                 let nx = (x / cur_w as f32).clamp(0.0, 1.0);
                                 let ny = (y / cur_h as f32).clamp(0.0, 1.0);
-                                last_peer_norm.insert(packet.node_id.clone(), (nx, ny));
+                                last_peer_norm.insert(norm_id.clone(), (nx, ny));
                                 let payload = RemoteCursorPayload {
-                                    node_id: packet.node_id,
+                                    node_id: norm_id,
                                     name: packet.display_name,
                                     color: packet.color,
                                     x,
@@ -58,14 +59,16 @@ pub async fn start_udp_listener(
                                 let _ = app.emit_to("overlay", "remote-cursor", payload);
                             }
                             PointerEvent::Enter { edge, ratio } => {
+                                if let Some(ov) = app.get_webview_window("overlay") {
+                                    let _ = ov.set_always_on_top(true);
+                                }
                                 if let Some(e) = ScreenEdge::from_u8(edge) {
                                     let (x, y) = entry_coords(e, ratio, cur_w, cur_h);
                                     let nx = (x as f32 / (cur_w - 1).max(1) as f32).clamp(0.0, 1.0);
                                     let ny = (y as f32 / (cur_h - 1).max(1) as f32).clamp(0.0, 1.0);
-                                    eprintln!("[UDP RX] Enter {} at norm ({:.2}, {:.2}) / px ({}, {})", packet.display_name, nx, ny, x, y);
-                                    last_peer_norm.insert(packet.node_id.clone(), (nx, ny));
+                                    last_peer_norm.insert(norm_id.clone(), (nx, ny));
                                     let payload = RemoteCursorPayload {
-                                        node_id: packet.node_id,
+                                        node_id: norm_id,
                                         name: packet.display_name,
                                         color: packet.color,
                                         x: x as f32,
@@ -80,9 +83,17 @@ pub async fn start_udp_listener(
                                 let cnx = nx.clamp(0.0, 1.0);
                                 let cny = ny.clamp(0.0, 1.0);
                                 let (x, y) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                last_peer_norm.insert(packet.node_id.clone(), (cnx, cny));
+                                last_peer_norm.insert(norm_id.clone(), (cnx, cny));
+
+                                // If this peer is actively holding a mouse button (drag), move real OS cursor smoothly
+                                if let Some((ref drag_id, ref btns)) = active_drag_peer {
+                                    if drag_id == &norm_id && !btns.is_empty() {
+                                        let _ = backend.inject_move(x, y);
+                                    }
+                                }
+
                                 let payload = RemoteCursorPayload {
-                                    node_id: packet.node_id,
+                                    node_id: norm_id,
                                     name: packet.display_name,
                                     color: packet.color,
                                     x: x as f32,
@@ -93,32 +104,64 @@ pub async fn start_udp_listener(
                                 let _ = app.emit_to("overlay", "remote-cursor", payload);
                             }
                             PointerEvent::Leave => {
-                                eprintln!("[UDP RX] Leave {}", packet.display_name);
-                                last_peer_norm.remove(&packet.node_id);
+                                if let Some((ref drag_id, ref btns)) = active_drag_peer {
+                                    if drag_id == &norm_id {
+                                        for &b in btns {
+                                            let _ = backend.inject_click(b, false);
+                                        }
+                                        backend.end_drag_restore();
+                                        active_drag_peer = None;
+                                    }
+                                }
+                                last_peer_norm.remove(&norm_id);
                                 let _ = app.emit_to(
                                     "overlay",
                                     "remote-cursor-clear",
-                                    Some(packet.node_id),
+                                    Some(norm_id),
                                 );
                             }
                             PointerEvent::ButtonDown { button } => {
-                                if let Some(&(cnx, cny)) = last_peer_norm.get(&packet.node_id) {
+                                if !(1..=3).contains(&button) {
+                                    continue;
+                                }
+                                backend.begin_drag_save();
+                                let entry = active_drag_peer.get_or_insert_with(|| (norm_id.clone(), HashSet::new()));
+                                entry.0 = norm_id.clone();
+                                entry.1.insert(button);
+
+                                if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
                                     let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                    let _ = backend.click_at(px, py, button, true);
+                                    let _ = backend.click_at(px, py, button, true, false);
                                 } else {
                                     let _ = backend.inject_click(button, true);
                                 }
                             }
                             PointerEvent::ButtonUp { button } => {
-                                if let Some(&(cnx, cny)) = last_peer_norm.get(&packet.node_id) {
+                                if !(1..=3).contains(&button) {
+                                    continue;
+                                }
+                                if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
                                     let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                    let _ = backend.click_at(px, py, button, false);
+                                    let _ = backend.click_at(px, py, button, false, false);
                                 } else {
                                     let _ = backend.inject_click(button, false);
                                 }
-                            }
-                            PointerEvent::Heartbeat => {
-                                // Keep-alive received cleanly
+
+                                let should_restore = if let Some((ref drag_id, ref mut btns)) = active_drag_peer {
+                                    if drag_id == &norm_id {
+                                        btns.remove(&button);
+                                        btns.is_empty()
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    true
+                                };
+
+                                if should_restore {
+                                    active_drag_peer = None;
+                                    backend.end_drag_restore();
+                                }
                             }
                             PointerEvent::KeyPress { keycode } => {
                                 let _ = backend.inject_key(keycode, true);
@@ -126,15 +169,25 @@ pub async fn start_udp_listener(
                             PointerEvent::KeyRelease { keycode } => {
                                 let _ = backend.inject_key(keycode, false);
                             }
+                            PointerEvent::Heartbeat => {}
                             PointerEvent::Goodbye => {
-                                eprintln!("[UDP RX] Goodbye from {}", packet.node_id);
-                                last_peer_norm.remove(&packet.node_id);
+                                if let Some((ref drag_id, ref btns)) = active_drag_peer {
+                                    if drag_id == &norm_id {
+                                        for &b in btns {
+                                            let _ = backend.inject_click(b, false);
+                                        }
+                                        backend.end_drag_restore();
+                                        active_drag_peer = None;
+                                    }
+                                }
+                                last_peer_norm.remove(&norm_id);
                                 known_peers.write().await.remove(&packet.node_id);
+                                known_peers.write().await.remove(&norm_id);
                                 let _ = app.emit("peer-removed", packet.node_id.clone());
                                 let _ = app.emit_to(
                                     "overlay",
                                     "remote-cursor-clear",
-                                    Some(packet.node_id),
+                                    Some(norm_id),
                                 );
                             }
                             _ => {}
@@ -144,6 +197,13 @@ pub async fn start_udp_listener(
                 Ok(Err(err)) => log::warn!("UDP okuma hatası: {}", err),
                 Err(_) => continue,
             }
+        }
+
+        if let Some((_, btns)) = active_drag_peer.take() {
+            for b in btns {
+                let _ = backend.inject_click(b, false);
+            }
+            backend.end_drag_restore();
         }
     });
 

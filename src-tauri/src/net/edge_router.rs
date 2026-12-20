@@ -372,10 +372,18 @@ pub fn spawn_edge_router(
 ) {
     tokio::spawn(async move {
         let mut cooldown_until = Instant::now();
+        let mut last_topmost = Instant::now();
         let mut interval = tokio::time::interval(Duration::from_millis(20));
 
         while room_active.load(Ordering::Relaxed) {
             interval.tick().await;
+
+            if last_topmost.elapsed() >= Duration::from_secs(3) {
+                last_topmost = Instant::now();
+                if let Some(ov) = app.get_webview_window("overlay") {
+                    let _ = ov.set_always_on_top(true);
+                }
+            }
 
             if remote_release_req.swap(false, Ordering::Relaxed) {
                 release_session(&app, &backend, &local_info, &session_store, &screen_w, &screen_h).await;
@@ -417,6 +425,19 @@ pub fn spawn_edge_router(
                 }
                 if let Some(hb_addr) = maybe_hb_addr {
                     send_event(&hb_addr, &local_info, PointerEvent::Heartbeat).await;
+                    if let Some(ov) = app.get_webview_window("overlay") {
+                        let _ = ov.set_always_on_top(true);
+                    }
+                }
+                // Infinite smooth movement fallback: if browser pointerLock failed and the local
+                // cursor gets pinned against a screen wall, silently re-center it ONCE.
+                if let Ok((cx, cy)) = backend.get_cursor_pos() {
+                    let lw = screen_w.load(Ordering::Relaxed).max(1) as i32;
+                    let lh = screen_h.load(Ordering::Relaxed).max(1) as i32;
+                    if cx <= 8 || cx >= lw - 9 || cy <= 8 || cy >= lh - 9 {
+                        let _ = backend.warp_cursor(lw / 2, lh / 2);
+                        let _ = app.emit_to("overlay", "local-capture-reset", true);
+                    }
                 }
                 continue;
             }

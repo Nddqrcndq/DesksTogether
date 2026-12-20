@@ -46,10 +46,21 @@ pub trait InputBackend: Send + Sync {
     }
     /// Atomically delivers a click at `(x, y)` and restores the host cursor position
     /// where the OS allows querying it (Windows & X11), keeping independent cursors undisturbed.
-    fn click_at(&self, x: i32, y: i32, button: u8, pressed: bool) -> Result<(), PlatformError> {
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: u8,
+        pressed: bool,
+        _restore_after: bool,
+    ) -> Result<(), PlatformError> {
         self.inject_move(x, y)?;
         self.inject_click(button, pressed)
     }
+    /// Saves current host cursor coordinates so a drag operation can restore them on ButtonUp.
+    fn begin_drag_save(&self) {}
+    /// Restores host cursor coordinates saved at the start of a remote drag.
+    fn end_drag_restore(&self) {}
 }
 
 pub fn detect_backend() -> Box<dyn InputBackend> {

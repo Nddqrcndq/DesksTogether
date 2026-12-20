@@ -14,12 +14,14 @@ use crate::platform::{BackendStatus, InputBackend, PlatformError};
 
 pub struct WindowsBackend {
     click_lock: Mutex<()>,
+    saved_drag_pos: Mutex<Option<(i32, i32)>>,
 }
 
 impl WindowsBackend {
     pub fn try_init() -> Result<Self, PlatformError> {
         Ok(Self {
             click_lock: Mutex::new(()),
+            saved_drag_pos: Mutex::new(None),
         })
     }
 }
@@ -111,24 +113,9 @@ impl InputBackend for WindowsBackend {
     }
 
     fn inject_move(&self, x: i32, y: i32) -> Result<(), PlatformError> {
-        let (w, h) = self.get_screen_size();
-        let abs_x = ((x as f64 / w as f64) * 65535.0) as i32;
-        let abs_y = ((y as f64 / h as f64) * 65535.0) as i32;
-        let input = INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: abs_x,
-                    dy: abs_y,
-                    mouseData: 0,
-                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
         unsafe {
-            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+            SetCursorPos(x, y)
+                .map_err(|e| PlatformError::Io(format!("SetCursorPos hatası: {}", e)))?;
         }
         Ok(())
     }
@@ -162,9 +149,34 @@ impl InputBackend for WindowsBackend {
         Ok(())
     }
 
-    fn click_at(&self, x: i32, y: i32, button: u8, pressed: bool) -> Result<(), PlatformError> {
+    fn begin_drag_save(&self) {
+        if let Ok(mut slot) = self.saved_drag_pos.lock() {
+            if slot.is_none() {
+                *slot = self.get_cursor_pos().ok();
+            }
+        }
+    }
+
+    fn end_drag_restore(&self) {
+        if let Ok(mut slot) = self.saved_drag_pos.lock() {
+            if let Some((ox, oy)) = slot.take() {
+                unsafe {
+                    let _ = SetCursorPos(ox, oy);
+                }
+            }
+        }
+    }
+
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: u8,
+        pressed: bool,
+        restore_after: bool,
+    ) -> Result<(), PlatformError> {
         let _guard = self.click_lock.lock().map_err(|_| PlatformError::Io("Kilit hatası".into()))?;
-        let orig = self.get_cursor_pos().ok();
+        let orig = if restore_after { self.get_cursor_pos().ok() } else { None };
         unsafe {
             let _ = SetCursorPos(x, y);
         }

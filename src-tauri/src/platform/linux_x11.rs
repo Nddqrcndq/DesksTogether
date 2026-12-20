@@ -14,6 +14,7 @@ pub struct X11Backend {
     root: u32,
     screen_w: u32,
     screen_h: u32,
+    saved_drag_pos: Mutex<Option<(i16, i16)>>,
 }
 
 impl X11Backend {
@@ -36,6 +37,7 @@ impl X11Backend {
             screen_w: screen.width_in_pixels as u32,
             screen_h: screen.height_in_pixels as u32,
             conn: Mutex::new(conn),
+            saved_drag_pos: Mutex::new(None),
         })
     }
 }
@@ -89,7 +91,7 @@ impl InputBackend for X11Backend {
             1 => 1,
             2 => 2,
             3 => 3,
-            _ => 1,
+            _ => return Ok(()),
         };
         conn.xtest_fake_input(event_type, x11_btn, x11rb::CURRENT_TIME, self.root, 0, 0, 0)
             .map_err(|e| PlatformError::Io(e.to_string()))?;
@@ -97,13 +99,62 @@ impl InputBackend for X11Backend {
         Ok(())
     }
 
-    fn click_at(&self, x: i32, y: i32, button: u8, pressed: bool) -> Result<(), PlatformError> {
+    fn begin_drag_save(&self) {
+        if let Ok(mut slot) = self.saved_drag_pos.lock() {
+            if slot.is_none() {
+                if let Ok(conn) = self.conn.lock() {
+                    *slot = conn
+                        .query_pointer(self.root)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .map(|r| (r.root_x, r.root_y));
+                }
+            }
+        }
+    }
+
+    fn end_drag_restore(&self) {
+        if let Ok(mut slot) = self.saved_drag_pos.lock() {
+            if let Some((ox, oy)) = slot.take() {
+                if let Ok(conn) = self.conn.lock() {
+                    let _ = conn.xtest_fake_input(
+                        MOTION_NOTIFY_EVENT,
+                        0,
+                        x11rb::CURRENT_TIME,
+                        self.root,
+                        ox,
+                        oy,
+                        0,
+                    );
+                    let _ = conn.flush();
+                }
+            }
+        }
+    }
+
+    fn click_at(
+        &self,
+        x: i32,
+        y: i32,
+        button: u8,
+        pressed: bool,
+        restore_after: bool,
+    ) -> Result<(), PlatformError> {
+        let x11_btn = match button {
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            _ => return Ok(()),
+        };
         let conn = self.conn.lock().map_err(|_| PlatformError::Io("X11 kilit hatası".into()))?;
-        let orig = conn
-            .query_pointer(self.root)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| (r.root_x, r.root_y));
+        let orig = if restore_after {
+            conn.query_pointer(self.root)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| (r.root_x, r.root_y))
+        } else {
+            None
+        };
 
         let _ = conn.xtest_fake_input(
             MOTION_NOTIFY_EVENT,
@@ -115,7 +166,6 @@ impl InputBackend for X11Backend {
             0,
         );
         let event_type = if pressed { BUTTON_PRESS_EVENT } else { BUTTON_RELEASE_EVENT };
-        let x11_btn = match button { 1 => 1, 2 => 2, 3 => 3, _ => 1 };
         conn.xtest_fake_input(event_type, x11_btn, x11rb::CURRENT_TIME, self.root, 0, 0, 0)
             .map_err(|e| PlatformError::Io(e.to_string()))?;
 
