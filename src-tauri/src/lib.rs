@@ -200,7 +200,6 @@ fn release_remote_control(state: State<'_, AppState>) {
     state.remote_release_req.store(true, Ordering::Relaxed);
 }
 
-#[tauri::command]
 fn current_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -208,6 +207,7 @@ fn current_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[tauri::command]
 async fn send_remote_move_delta(
     app: AppHandle,
     state: State<'_, AppState>,
