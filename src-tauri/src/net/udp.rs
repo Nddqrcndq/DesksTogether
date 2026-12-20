@@ -1,13 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
 use crate::net::edge_router::{denormalize_coords, entry_coords, ScreenEdge};
-use crate::net::protocol::{CursorPacket, PointerEvent, RemoteCursorPayload, PROTOCOL_VERSION};
+use crate::net::protocol::{CursorPacket, PointerEvent, RemoteCursorPayload, ScreenNodeDto, PROTOCOL_VERSION};
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
 use crate::platform::InputBackend;
 
 static SEQ_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -18,8 +22,10 @@ pub async fn start_udp_listener(
     port: u16,
     active_flag: Arc<AtomicBool>,
     known_peers: Arc<RwLock<HashMap<String, String>>>,
+    topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
     screen_w: Arc<AtomicU32>,
     screen_h: Arc<AtomicU32>,
+    inject_guard_ms: Arc<AtomicU64>,
 ) -> Result<(), String> {
     let bind_addr = format!("0.0.0.0:{}", port);
     let socket = UdpSocket::bind(&bind_addr)
@@ -88,6 +94,7 @@ pub async fn start_udp_listener(
                                 // If this peer is actively holding a mouse button (drag), move real OS cursor smoothly
                                 if let Some((ref drag_id, ref btns)) = active_drag_peer {
                                     if drag_id == &norm_id && !btns.is_empty() {
+                                        inject_guard_ms.store(now_ms() + 65, Ordering::Relaxed);
                                         let _ = backend.inject_move(x, y);
                                     }
                                 }
@@ -131,6 +138,7 @@ pub async fn start_udp_listener(
 
                                 if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
                                     let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
+                                    inject_guard_ms.store(now_ms() + 75, Ordering::Relaxed);
                                     let _ = backend.click_at(px, py, button, true, false);
                                 } else {
                                     let _ = backend.inject_click(button, true);
@@ -142,6 +150,7 @@ pub async fn start_udp_listener(
                                 }
                                 if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
                                     let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
+                                    inject_guard_ms.store(now_ms() + 75, Ordering::Relaxed);
                                     let _ = backend.click_at(px, py, button, false, false);
                                 } else {
                                     let _ = backend.inject_click(button, false);
@@ -181,8 +190,8 @@ pub async fn start_udp_listener(
                                     }
                                 }
                                 last_peer_norm.remove(&norm_id);
-                                known_peers.write().await.remove(&packet.node_id);
-                                known_peers.write().await.remove(&norm_id);
+                                known_peers.write().await.retain(|k, _| !k.eq_ignore_ascii_case(&norm_id));
+                                topology.write().await.retain(|n| n.is_self || !n.id.eq_ignore_ascii_case(&norm_id));
                                 let _ = app.emit("peer-removed", packet.node_id.clone());
                                 let _ = app.emit_to(
                                     "overlay",

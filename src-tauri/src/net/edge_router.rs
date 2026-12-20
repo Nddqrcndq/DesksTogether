@@ -123,46 +123,85 @@ pub fn return_coords(edge: ScreenEdge, ratio: f32, local_w: u32, local_h: u32) -
     }
 }
 
-/// Finds the adjacent online neighbor of ANY node `from_node_id` along `edge`.
-/// Enables seamless multi-hop traversal: A -> B -> C -> ... in any direction!
-pub fn find_neighbor_from<'a>(
+/// Finds the adjacent online neighbor along `edge` where the cursor's `ratio`
+/// actually falls inside the touching contact segment between the two cards,
+/// and returns `(neighbor, mapped_target_ratio)`.
+pub fn find_neighbor_contact<'a>(
     nodes: &'a [ScreenNodeDto],
     from_node_id: &str,
     edge: ScreenEdge,
-) -> Option<&'a ScreenNodeDto> {
+    ratio: f32,
+) -> Option<(&'a ScreenNodeDto, f32)> {
     let origin = nodes
         .iter()
         .find(|n| n.id.eq_ignore_ascii_case(from_node_id))?;
-    let card_w = 200.0;
-    let card_h = 120.0;
-    let tol = 35.0;
+    let card_w = 200.0f32;
+    let card_h = 120.0f32;
+    let tol = 35.0f32;
+    let r = ratio.clamp(0.0, 1.0);
+
+    let world_y = origin.grid_y + r * card_h;
+    let world_x = origin.grid_x + r * card_w;
 
     nodes
         .iter()
-        .filter(|n| !n.id.eq_ignore_ascii_case(&origin.id) && n.online && !n.ip.is_empty() && n.ip != "127.0.0.1")
-        .filter(|other| match edge {
+        .filter(|n| {
+            !n.id.eq_ignore_ascii_case(&origin.id)
+                && n.online
+                && !n.ip.is_empty()
+                && n.ip != "127.0.0.1"
+        })
+        .filter_map(|other| match edge {
             ScreenEdge::Right => {
-                (other.grid_x - (origin.grid_x + card_w)).abs() <= tol
-                    && (other.grid_y - origin.grid_y).abs() < card_h
+                if (other.grid_x - (origin.grid_x + card_w)).abs() > tol {
+                    return None;
+                }
+                let start = origin.grid_y.max(other.grid_y);
+                let end = (origin.grid_y + card_h).min(other.grid_y + card_h);
+                if end - start < 4.0 || world_y < start || world_y > end {
+                    return None;
+                }
+                let target_r = ((world_y - other.grid_y) / card_h).clamp(0.0, 1.0);
+                Some((other, target_r))
             }
             ScreenEdge::Left => {
-                ((other.grid_x + card_w) - origin.grid_x).abs() <= tol
-                    && (other.grid_y - origin.grid_y).abs() < card_h
+                if ((other.grid_x + card_w) - origin.grid_x).abs() > tol {
+                    return None;
+                }
+                let start = origin.grid_y.max(other.grid_y);
+                let end = (origin.grid_y + card_h).min(other.grid_y + card_h);
+                if end - start < 4.0 || world_y < start || world_y > end {
+                    return None;
+                }
+                let target_r = ((world_y - other.grid_y) / card_h).clamp(0.0, 1.0);
+                Some((other, target_r))
             }
             ScreenEdge::Bottom => {
-                (other.grid_y - (origin.grid_y + card_h)).abs() <= tol
-                    && (other.grid_x - origin.grid_x).abs() < card_w
+                if (other.grid_y - (origin.grid_y + card_h)).abs() > tol {
+                    return None;
+                }
+                let start = origin.grid_x.max(other.grid_x);
+                let end = (origin.grid_x + card_w).min(other.grid_x + card_w);
+                if end - start < 4.0 || world_x < start || world_x > end {
+                    return None;
+                }
+                let target_r = ((world_x - other.grid_x) / card_w).clamp(0.0, 1.0);
+                Some((other, target_r))
             }
             ScreenEdge::Top => {
-                ((other.grid_y + card_h) - origin.grid_y).abs() <= tol
-                    && (other.grid_x - origin.grid_x).abs() < card_w
+                if ((other.grid_y + card_h) - origin.grid_y).abs() > tol {
+                    return None;
+                }
+                let start = origin.grid_x.max(other.grid_x);
+                let end = (origin.grid_x + card_w).min(other.grid_x + card_w);
+                if end - start < 4.0 || world_x < start || world_x > end {
+                    return None;
+                }
+                let target_r = ((world_x - other.grid_x) / card_w).clamp(0.0, 1.0);
+                Some((other, target_r))
             }
         })
-        .min_by(|a, b| {
-            let da = (a.grid_x - origin.grid_x).abs() + (a.grid_y - origin.grid_y).abs();
-            let db = (b.grid_x - origin.grid_x).abs() + (b.grid_y - origin.grid_y).abs();
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-        })
+        .next()
 }
 
 pub fn set_local_cursor_hidden(app: &AppHandle, hidden: bool) {
@@ -235,6 +274,7 @@ pub async fn release_session(
 pub async fn step_remote_move(
     app: &AppHandle,
     topology: &Arc<RwLock<Vec<ScreenNodeDto>>>,
+    known_peers: &Arc<RwLock<HashMap<String, String>>>,
     session_store: &SharedRemoteSession,
     local_info: &LocalDeviceInfo,
     remote_release_req: &Arc<AtomicBool>,
@@ -275,13 +315,24 @@ pub async fn step_remote_move(
 
         if let Some((edge, ratio)) = crossed_edge {
             let nodes = topology.read().await;
-            if let Some(next_node) = find_neighbor_from(&nodes, &rem.current_node_id, edge) {
-                if next_node.is_self {
+            let peers = known_peers.read().await;
+            if let Some((next_node, mapped_ratio)) = find_neighbor_contact(&nodes, &rem.current_node_id, edge, ratio) {
+                let peer_alive = next_node.is_self
+                    || peers.keys().any(|k| k.eq_ignore_ascii_case(&next_node.id));
+                if !peer_alive {
+                    rem.nx = rem.nx.clamp(0.0, 1.0);
+                    rem.ny = rem.ny.clamp(0.0, 1.0);
+                    StepAction::Move {
+                        addr: rem.target_addr.clone(),
+                        nx: rem.nx,
+                        ny: rem.ny,
+                    }
+                } else if next_node.is_self {
                     StepAction::ReturnHome
                 } else {
                     let old_addr = rem.target_addr.clone();
                     let entry_edge = edge.opposite();
-                    let (sx, sy) = entry_coords(entry_edge, ratio, next_node.width, next_node.height);
+                    let (sx, sy) = entry_coords(entry_edge, mapped_ratio, next_node.width, next_node.height);
                     let (nnx, nny) = normalize_coords(sx, sy, next_node.width, next_node.height);
                     let new_addr = format!("{}:{}", next_node.ip, udp_port);
                     let new_name = next_node.name.clone();
@@ -302,7 +353,7 @@ pub async fn step_remote_move(
                         new_addr,
                         new_name,
                         entry_edge,
-                        ratio,
+                        ratio: mapped_ratio,
                     }
                 }
             } else {
@@ -411,11 +462,7 @@ pub fn spawn_edge_router(
             if let Some((target_id, maybe_hb_addr)) = check_remote {
                 let still_alive = {
                     let peers = known_peers.read().await;
-                    let nodes = topology.read().await;
-                    peers.contains_key(&target_id)
-                        || nodes
-                            .iter()
-                            .any(|n| n.id.eq_ignore_ascii_case(&target_id) && n.online)
+                    peers.keys().any(|k| k.eq_ignore_ascii_case(&target_id))
                 };
                 if !still_alive {
                     eprintln!("[EDGE] Hedef bağlantı koptu ({}), eve dönülüyor.", target_id);
@@ -454,10 +501,15 @@ pub fn spawn_edge_router(
             let local_h = screen_h.load(Ordering::Relaxed).max(1);
             if let Some((edge, ratio)) = detect_edge(cx, cy, local_w, local_h, 1) {
                 let nodes = topology.read().await;
-                if let Some(neighbor) = find_neighbor_from(&nodes, &local_info.id, edge) {
+                let peers = known_peers.read().await;
+                if let Some((neighbor, mapped_ratio)) = find_neighbor_contact(&nodes, &local_info.id, edge, ratio) {
+                    let peer_alive = peers.keys().any(|k| k.eq_ignore_ascii_case(&neighbor.id));
+                    if !peer_alive {
+                        continue;
+                    }
                     let entry_edge = edge.opposite();
                     let (start_x, start_y) =
-                        entry_coords(entry_edge, ratio, neighbor.width, neighbor.height);
+                        entry_coords(entry_edge, mapped_ratio, neighbor.width, neighbor.height);
                     let (nx, ny) =
                         normalize_coords(start_x, start_y, neighbor.width, neighbor.height);
                     let target_addr = format!("{}:{}", neighbor.ip, udp_port);
@@ -465,11 +517,12 @@ pub fn spawn_edge_router(
                     let target_id = neighbor.id.clone();
                     let target_w = neighbor.width.max(1);
                     let target_h = neighbor.height.max(1);
+                    drop(peers);
                     drop(nodes);
 
                     eprintln!(
-                        "[EDGE] Home {:?} (ratio {:.2}) -> {} ({}) entering {:?}",
-                        edge, ratio, target_name, target_addr, entry_edge
+                        "[EDGE] Home {:?} (ratio {:.2} -> {:.2}) -> {} ({}) entering {:?}",
+                        edge, ratio, mapped_ratio, target_name, target_addr, entry_edge
                     );
 
                     *session_store.write().await = Some(ActiveRemoteSession {
@@ -491,7 +544,7 @@ pub fn spawn_edge_router(
                         &local_info,
                         PointerEvent::Enter {
                             edge: entry_edge.to_u8(),
-                            ratio,
+                            ratio: mapped_ratio,
                         },
                     )
                     .await;

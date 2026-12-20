@@ -1,7 +1,7 @@
 pub mod net;
 pub mod platform;
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -22,6 +22,7 @@ pub struct AppState {
     pub remote_session: edge_router::SharedRemoteSession,
     pub real_screen_w: Arc<AtomicU32>,
     pub real_screen_h: Arc<AtomicU32>,
+    pub inject_guard_ms: Arc<AtomicU64>,
     pub topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
     pub known_peers: Arc<RwLock<HashMap<String, String>>>,
     pub local_info: LocalDeviceInfo,
@@ -55,8 +56,10 @@ async fn start_service(
         udp_port,
         state.room_active.clone(),
         state.known_peers.clone(),
+        state.topology.clone(),
         state.real_screen_w.clone(),
         state.real_screen_h.clone(),
+        state.inject_guard_ms.clone(),
     )
     .await
     {
@@ -198,15 +201,26 @@ fn release_remote_control(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn current_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 async fn send_remote_move_delta(
     app: AppHandle,
     state: State<'_, AppState>,
     dx: f32,
     dy: f32,
 ) -> Result<(), String> {
+    if current_ms() < state.inject_guard_ms.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     edge_router::step_remote_move(
         &app,
         &state.topology,
+        &state.known_peers,
         &state.remote_session,
         &state.local_info,
         &state.remote_release_req,
@@ -224,6 +238,9 @@ async fn send_remote_click(
     button: u8,
     pressed: bool,
 ) -> Result<(), String> {
+    if current_ms() < state.inject_guard_ms.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let target_addr = {
         let guard = state.remote_session.read().await;
         guard.as_ref().map(|r| r.target_addr.clone())
@@ -322,6 +339,7 @@ pub fn run() {
     let remote_session: edge_router::SharedRemoteSession = Arc::new(RwLock::new(None));
     let real_screen_w = Arc::new(AtomicU32::new(width));
     let real_screen_h = Arc::new(AtomicU32::new(height));
+    let inject_guard_ms = Arc::new(AtomicU64::new(0));
     let topology = Arc::new(RwLock::new(Vec::new()));
     let known_peers = Arc::new(RwLock::new(HashMap::new()));
 
@@ -334,6 +352,7 @@ pub fn run() {
             remote_session,
             real_screen_w: real_screen_w.clone(),
             real_screen_h: real_screen_h.clone(),
+            inject_guard_ms,
             topology,
             known_peers,
             local_info,

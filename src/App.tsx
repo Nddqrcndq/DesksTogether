@@ -90,8 +90,7 @@ export default function App() {
         const maxRight = prev.reduce((max, n) => Math.max(max, n.gridX + CARD_W), 0);
         const baseY = selfNode ? selfNode.gridY : 0;
 
-        showToast(`Cihaz bulundu: ${peer.name}`);
-        return [
+        const nextNodes: ScreenNode[] = [
           ...prev,
           {
             id: peer.id,
@@ -106,6 +105,11 @@ export default function App() {
             online: true,
           },
         ];
+        showToast(`Cihaz bulundu: ${peer.name}`);
+        window.setTimeout(() => {
+          invoke<number>("update_topology", { nodes: nextNodes }).catch(() => {});
+        }, 550);
+        return nextNodes;
       });
     });
 
