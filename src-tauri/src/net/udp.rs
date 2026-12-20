@@ -72,6 +72,7 @@ pub async fn start_udp_listener(
         let mut buf = [0u8; 2048];
         let mut last_peer_norm: HashMap<String, (f32, f32)> = HashMap::new();
         let mut active_drag_peer: Option<(String, HashSet<u8>)> = None;
+        let mut held_keys_by_peer: HashMap<String, HashSet<u32>> = HashMap::new();
 
         while active_flag.load(Ordering::Relaxed) {
             match tokio::time::timeout(Duration::from_millis(250), socket.recv_from(&mut buf)).await {
@@ -169,6 +170,11 @@ pub async fn start_udp_listener(
                                         }
                                     }
                                 }
+                                if let Some(keys) = held_keys_by_peer.remove(&norm_id) {
+                                    for kc in keys {
+                                        let _ = backend.inject_key(kc, false);
+                                    }
+                                }
                                 last_peer_norm.remove(&norm_id);
                                 let _ = app.emit_to(
                                     "overlay",
@@ -243,8 +249,12 @@ pub async fn start_udp_listener(
                                 }
                             }
                             PointerEvent::KeyPress { keycode } => {
+                                held_keys_by_peer
+                                    .entry(norm_id.clone())
+                                    .or_default()
+                                    .insert(keycode);
                                 let _ = backend.inject_key(keycode, true);
-                                if keycode == 125 {
+                                if keycode == 125 || keycode == 126 {
                                     if let Some(ov) = app.get_webview_window("overlay") {
                                         let _ = ov.set_always_on_top(false);
                                         let _ = ov.set_always_on_top(true);
@@ -252,8 +262,14 @@ pub async fn start_udp_listener(
                                 }
                             }
                             PointerEvent::KeyRelease { keycode } => {
+                                if let Some(keys) = held_keys_by_peer.get_mut(&norm_id) {
+                                    keys.remove(&keycode);
+                                    if keys.is_empty() {
+                                        held_keys_by_peer.remove(&norm_id);
+                                    }
+                                }
                                 let _ = backend.inject_key(keycode, false);
-                                if keycode == 125 {
+                                if keycode == 125 || keycode == 126 {
                                     if let Some(ov) = app.get_webview_window("overlay") {
                                         let _ = ov.set_always_on_top(false);
                                         let _ = ov.set_always_on_top(true);
@@ -269,6 +285,11 @@ pub async fn start_udp_listener(
                                         }
                                         backend.end_drag_restore();
                                         active_drag_peer = None;
+                                    }
+                                }
+                                if let Some(keys) = held_keys_by_peer.remove(&norm_id) {
+                                    for kc in keys {
+                                        let _ = backend.inject_key(kc, false);
                                     }
                                 }
                                 last_peer_norm.remove(&norm_id);
@@ -296,6 +317,11 @@ pub async fn start_udp_listener(
             }
         }
 
+        for (_, keys) in held_keys_by_peer.drain() {
+            for kc in keys {
+                let _ = backend.inject_key(kc, false);
+            }
+        }
         if let Some((_, btns)) = active_drag_peer.take() {
             for b in btns {
                 let _ = backend.inject_click(b, false);

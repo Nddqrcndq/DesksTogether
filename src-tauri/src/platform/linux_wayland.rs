@@ -117,6 +117,26 @@ fn create_virtual_pointer() -> Result<VirtualDevice, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
+fn emit_rel_stepped(dev: &mut VirtualDevice, mut dx: i32, mut dy: i32) -> Result<(), PlatformError> {
+    // Emit bounded steps so Wayland/libinput pointer acceleration does not distort or drop jumps.
+    const MAX_STEP: i32 = 32;
+    let mut steps = 0usize;
+    while (dx != 0 || dy != 0) && steps < 256 {
+        let sx = dx.clamp(-MAX_STEP, MAX_STEP);
+        let sy = dy.clamp(-MAX_STEP, MAX_STEP);
+        dx -= sx;
+        dy -= sy;
+        let evs = [
+            InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, sx),
+            InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, sy),
+        ];
+        dev.emit(&evs)
+            .map_err(|e| PlatformError::Io(e.to_string()))?;
+        steps += 1;
+    }
+    Ok(())
+}
+
 fn spawn_evdev_mouse_readers(
     max_w: i32,
     max_h: i32,
@@ -151,7 +171,8 @@ fn spawn_evdev_mouse_readers(
         };
 
         if let Some(name) = device.name() {
-            if name.contains(VIRTUAL_DEVICE_NAME) {
+            let lower = name.to_lowercase();
+            if lower.contains("deskstogether") || lower.contains("virtual pointer") {
                 continue;
             }
         }
@@ -264,8 +285,6 @@ impl InputBackend for WaylandBackend {
     }
 
     fn warp_cursor(&self, x: i32, y: i32) -> Result<(), PlatformError> {
-        // Wayland'de uinput üzerinden warp yapmak fiziksel okuyucuyla geri besleme/drift
-        // yarattığı için yalnızca dahili takip konumu güncellenir.
         let tx = x.clamp(0, (self.screen_w as i32 - 1).max(0));
         let ty = y.clamp(0, (self.screen_h as i32 - 1).max(0));
         self.cursor_x.store(tx, Ordering::Relaxed);
@@ -280,8 +299,8 @@ impl InputBackend for WaylandBackend {
             ));
         }
 
-        let target_x = x.max(0);
-        let target_y = y.max(0);
+        let target_x = x.clamp(0, (self.screen_w as i32 - 1).max(0));
+        let target_y = y.clamp(0, (self.screen_h as i32 - 1).max(0));
 
         let mut guard = self
             .virtual_device
@@ -291,27 +310,17 @@ impl InputBackend for WaylandBackend {
             .as_mut()
             .ok_or_else(|| PlatformError::Unavailable("uinput aygıtı aktif değil".into()))?;
 
-        // Corner-reset trick: drive compositor cursor to (0, 0) then move to exact (x, y)
-        // so Wayland clicks land accurately without desync from unknown OS cursor position.
-        let reset = [
-            InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, -8192),
-            InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, -8192),
-        ];
-        dev.emit(&reset)
-            .map_err(|e| PlatformError::Io(e.to_string()))?;
+        // Track delta from last injected position instead of giant -8192 reset spikes.
+        let prev_x = self.virtual_x.swap(target_x, Ordering::Relaxed);
+        let prev_y = self.virtual_y.swap(target_y, Ordering::Relaxed);
+        let dx = target_x - prev_x;
+        let dy = target_y - prev_y;
 
-        std::thread::sleep(std::time::Duration::from_millis(8));
+        if dx == 0 && dy == 0 {
+            return Ok(());
+        }
 
-        let move_ev = [
-            InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, target_x),
-            InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, target_y),
-        ];
-        dev.emit(&move_ev)
-            .map_err(|e| PlatformError::Io(e.to_string()))?;
-
-        self.virtual_x.store(target_x, Ordering::Relaxed);
-        self.virtual_y.store(target_y, Ordering::Relaxed);
-        Ok(())
+        emit_rel_stepped(dev, dx, dy)
     }
 
     fn inject_click(&self, button: u8, pressed: bool) -> Result<(), PlatformError> {
@@ -325,7 +334,7 @@ impl InputBackend for WaylandBackend {
             1 => KeyCode::BTN_LEFT,
             2 => KeyCode::BTN_MIDDLE,
             3 => KeyCode::BTN_RIGHT,
-            _ => KeyCode::BTN_LEFT,
+            _ => return Ok(()),
         };
 
         let mut guard = self

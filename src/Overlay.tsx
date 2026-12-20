@@ -18,19 +18,28 @@ const CODE_TO_EVDEV: Record<string, number> = {
   Minus: 12, Equal: 13, Backspace: 14, Tab: 15,
   KeyQ: 16, KeyW: 17, KeyE: 18, KeyR: 19, KeyT: 20,
   KeyY: 21, KeyU: 22, KeyI: 23, KeyO: 24, KeyP: 25,
-  Enter: 28, ControlLeft: 29,
+  BracketLeft: 26, BracketRight: 27, Enter: 28, ControlLeft: 29,
   KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34,
   KeyH: 35, KeyJ: 36, KeyK: 37, KeyL: 38,
-  ShiftLeft: 42,
+  Semicolon: 39, Quote: 40, Backquote: 41, ShiftLeft: 42, Backslash: 43,
   KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48,
   KeyN: 49, KeyM: 50,
-  ShiftRight: 54, AltLeft: 56, Space: 57, CapsLock: 58,
+  Comma: 51, Period: 52, Slash: 53, ShiftRight: 54,
+  NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
   F1: 59, F2: 60, F3: 61, F4: 62, F5: 63,
   F6: 64, F7: 65, F8: 66, F9: 67, F10: 68,
-  F11: 87, F12: 88,
-  ControlRight: 97, AltRight: 100,
-  ArrowUp: 103, ArrowLeft: 105, ArrowRight: 106, ArrowDown: 108,
-  Delete: 111, MetaLeft: 125,
+  NumLock: 69, ScrollLock: 70,
+  Numpad7: 71, Numpad8: 72, Numpad9: 73, NumpadSubtract: 74,
+  Numpad4: 75, Numpad5: 76, Numpad6: 77, NumpadAdd: 78,
+  Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82, NumpadDecimal: 83,
+  IntlBackslash: 86, F11: 87, F12: 88,
+  NumpadEnter: 96, ControlRight: 97, NumpadDivide: 98,
+  PrintScreen: 99, AltRight: 100,
+  Home: 102, ArrowUp: 103, PageUp: 104,
+  ArrowLeft: 105, ArrowRight: 106,
+  End: 107, ArrowDown: 108, PageDown: 109,
+  Insert: 110, Delete: 111, Pause: 119,
+  MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
 };
 
 function domBtnToKvm(btn: number): number | null {
@@ -47,6 +56,16 @@ export default function Overlay() {
   const lastClientRef = useRef<{ x: number; y: number } | null>(null);
   const accumRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const rafRef = useRef<number | null>(null);
+  const heldKeysRef = useRef<Set<number>>(new Set());
+
+  const releaseAllLocalHeld = () => {
+    const held = heldKeysRef.current;
+    if (held.size === 0) return;
+    for (const kc of Array.from(held)) {
+      invoke("send_remote_key", { keycode: kc, pressed: false }).catch(() => {});
+    }
+    held.clear();
+  };
 
   useEffect(() => {
     document.documentElement.style.backgroundColor = "rgba(0,0,0,0)";
@@ -65,7 +84,6 @@ export default function Overlay() {
     const unlistenClear = listen<string | null>("remote-cursor-clear", (event) => {
       const targetId = event.payload ? event.payload.trim().toLowerCase() : null;
       if (!targetId) {
-        // Immediate clean wipe when service stops (no ghost cursors left behind)
         setCursors({});
       } else {
         setCursors((prev) => {
@@ -82,13 +100,15 @@ export default function Overlay() {
       setCursorHidden(hide);
       lastClientRef.current = null;
       accumRef.current = { dx: 0, dy: 0 };
-      if (!hide && document.pointerLockElement) {
-        document.exitPointerLock?.();
+      if (!hide) {
+        releaseAllLocalHeld();
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
       }
     });
 
     const unlistenReset = listen<boolean>("local-capture-reset", () => {
-      // Backend warped pinned cursor back to center; ignore next jump delta
       lastClientRef.current = null;
     });
 
@@ -146,7 +166,6 @@ export default function Overlay() {
         if (lastClientRef.current) {
           dx = e.clientX - lastClientRef.current.x;
           dy = e.clientY - lastClientRef.current.y;
-          // Ignore single-frame warp jumps back to center
           if (Math.abs(dx) > 450 || Math.abs(dy) > 450) {
             lastClientRef.current = { x: e.clientX, y: e.clientY };
             return;
@@ -184,39 +203,62 @@ export default function Overlay() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      const hasModifier = e.ctrlKey || e.altKey || e.shiftKey || e.metaKey;
+      // Plain Esc acts as instant emergency return; combos like Ctrl+Shift+Esc forward to remote!
+      if (e.code === "Escape" && !hasModifier) {
+        e.preventDefault();
+        releaseAllLocalHeld();
         invoke("release_remote_control").catch(() => {});
         return;
       }
+
       const code = CODE_TO_EVDEV[e.code];
-      if (code) {
-        e.preventDefault();
-        invoke("send_remote_key", { keycode: code, pressed: true }).catch(() => {});
+      if (!code) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      // Avoid spamming duplicate keydown repeats for modifiers
+      const isModifier =
+        code === 29 || code === 97 || code === 42 || code === 54 ||
+        code === 56 || code === 100 || code === 125 || code === 126;
+      if (isModifier && heldKeysRef.current.has(code)) {
+        return;
       }
+
+      heldKeysRef.current.add(code);
+      invoke("send_remote_key", { keycode: code, pressed: true }).catch(() => {});
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       const code = CODE_TO_EVDEV[e.code];
-      if (code) {
-        e.preventDefault();
-        invoke("send_remote_key", { keycode: code, pressed: false }).catch(() => {});
-      }
+      if (!code) return;
+      e.preventDefault();
+      e.stopPropagation();
+      heldKeysRef.current.delete(code);
+      invoke("send_remote_key", { keycode: code, pressed: false }).catch(() => {});
+    };
+
+    const onBlur = () => {
+      releaseAllLocalHeld();
     };
 
     window.addEventListener("mousemove", onPointerMove);
     window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("mouseup", onMouseUp);
     window.addEventListener("contextmenu", onContextMenu);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
 
     return () => {
+      releaseAllLocalHeld();
       window.removeEventListener("mousemove", onPointerMove);
       window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("mouseup", onMouseUp);
       window.removeEventListener("contextmenu", onContextMenu);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
