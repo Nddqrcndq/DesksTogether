@@ -6,15 +6,50 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
-use crate::net::edge_router::{denormalize_coords, entry_coords, ScreenEdge};
-use crate::net::protocol::{CursorPacket, PointerEvent, RemoteCursorPayload, ScreenNodeDto, PROTOCOL_VERSION};
-
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+use crate::net::edge_router::{denormalize_coords, entry_coords, ScreenEdge, SharedRemoteSession};
+use crate::net::protocol::{
+    CursorPacket, PointerEvent, RemoteCursorPayload, ScreenNodeDto, PROTOCOL_VERSION,
+};
 use crate::platform::InputBackend;
 
 static SEQ_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+async fn with_overlay_clickthrough<F>(
+    app: &AppHandle,
+    remote_session: &SharedRemoteSession,
+    inject_guard_ms: &Arc<AtomicU64>,
+    hold_open: bool,
+    f: F,
+) where
+    F: FnOnce(),
+{
+    let is_capturing = remote_session.read().await.is_some();
+    if is_capturing {
+        inject_guard_ms.store(now_ms() + 120, Ordering::Relaxed);
+        if let Some(ov) = app.get_webview_window("overlay") {
+            let _ = ov.set_ignore_cursor_events(true);
+        }
+        tokio::time::sleep(Duration::from_millis(6)).await;
+    }
+
+    f();
+
+    if is_capturing && !hold_open {
+        tokio::time::sleep(Duration::from_millis(6)).await;
+        if remote_session.read().await.is_some() {
+            if let Some(ov) = app.get_webview_window("overlay") {
+                let _ = ov.set_ignore_cursor_events(false);
+            }
+        }
+    }
+}
 
 pub async fn start_udp_listener(
     app: AppHandle,
@@ -23,6 +58,7 @@ pub async fn start_udp_listener(
     active_flag: Arc<AtomicBool>,
     known_peers: Arc<RwLock<HashMap<String, String>>>,
     topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
+    remote_session: SharedRemoteSession,
     screen_w: Arc<AtomicU32>,
     screen_h: Arc<AtomicU32>,
     inject_guard_ms: Arc<AtomicU64>,
@@ -92,11 +128,18 @@ pub async fn start_udp_listener(
                                 let (x, y) = denormalize_coords(cnx, cny, cur_w, cur_h);
                                 last_peer_norm.insert(norm_id.clone(), (cnx, cny));
 
-                                // If this peer is actively holding a mouse button (drag), move real OS cursor smoothly
                                 if let Some((ref drag_id, ref btns)) = active_drag_peer {
                                     if drag_id == &norm_id && !btns.is_empty() {
-                                        inject_guard_ms.store(now_ms() + 18, Ordering::Relaxed);
-                                        let _ = backend.inject_move(x, y);
+                                        with_overlay_clickthrough(
+                                            &app,
+                                            &remote_session,
+                                            &inject_guard_ms,
+                                            true,
+                                            || {
+                                                let _ = backend.inject_move(x, y);
+                                            },
+                                        )
+                                        .await;
                                     }
                                 }
 
@@ -119,6 +162,11 @@ pub async fn start_udp_listener(
                                         }
                                         backend.end_drag_restore();
                                         active_drag_peer = None;
+                                        if remote_session.read().await.is_some() {
+                                            if let Some(ov) = app.get_webview_window("overlay") {
+                                                let _ = ov.set_ignore_cursor_events(false);
+                                            }
+                                        }
                                     }
                                 }
                                 last_peer_norm.remove(&norm_id);
@@ -133,40 +181,61 @@ pub async fn start_udp_listener(
                                     continue;
                                 }
                                 backend.begin_drag_save();
-                                let entry = active_drag_peer.get_or_insert_with(|| (norm_id.clone(), HashSet::new()));
+                                let entry = active_drag_peer
+                                    .get_or_insert_with(|| (norm_id.clone(), HashSet::new()));
                                 entry.0 = norm_id.clone();
                                 entry.1.insert(button);
 
-                                if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
-                                    let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                    inject_guard_ms.store(now_ms() + 18, Ordering::Relaxed);
-                                    let _ = backend.click_at(px, py, button, true, false);
-                                } else {
-                                    let _ = backend.inject_click(button, true);
-                                }
+                                let maybe_norm = last_peer_norm.get(&norm_id).copied();
+                                // Keep overlay click-through while button is held down (supports click + drag!)
+                                with_overlay_clickthrough(
+                                    &app,
+                                    &remote_session,
+                                    &inject_guard_ms,
+                                    true,
+                                    || {
+                                        if let Some((cnx, cny)) = maybe_norm {
+                                            let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
+                                            let _ = backend.click_at(px, py, button, true, false);
+                                        } else {
+                                            let _ = backend.inject_click(button, true);
+                                        }
+                                    },
+                                )
+                                .await;
                             }
                             PointerEvent::ButtonUp { button } => {
                                 if !(1..=3).contains(&button) {
                                     continue;
                                 }
-                                if let Some(&(cnx, cny)) = last_peer_norm.get(&norm_id) {
-                                    let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
-                                    inject_guard_ms.store(now_ms() + 18, Ordering::Relaxed);
-                                    let _ = backend.click_at(px, py, button, false, false);
-                                } else {
-                                    let _ = backend.inject_click(button, false);
-                                }
-
-                                let should_restore = if let Some((ref drag_id, ref mut btns)) = active_drag_peer {
-                                    if drag_id == &norm_id {
-                                        btns.remove(&button);
-                                        btns.is_empty()
+                                let maybe_norm = last_peer_norm.get(&norm_id).copied();
+                                let should_restore =
+                                    if let Some((ref drag_id, ref mut btns)) = active_drag_peer {
+                                        if drag_id == &norm_id {
+                                            btns.remove(&button);
+                                            btns.is_empty()
+                                        } else {
+                                            false
+                                        }
                                     } else {
-                                        false
-                                    }
-                                } else {
-                                    true
-                                };
+                                        true
+                                    };
+
+                                with_overlay_clickthrough(
+                                    &app,
+                                    &remote_session,
+                                    &inject_guard_ms,
+                                    !should_restore,
+                                    || {
+                                        if let Some((cnx, cny)) = maybe_norm {
+                                            let (px, py) = denormalize_coords(cnx, cny, cur_w, cur_h);
+                                            let _ = backend.click_at(px, py, button, false, false);
+                                        } else {
+                                            let _ = backend.inject_click(button, false);
+                                        }
+                                    },
+                                )
+                                .await;
 
                                 if should_restore {
                                     active_drag_peer = None;
@@ -203,8 +272,14 @@ pub async fn start_udp_listener(
                                     }
                                 }
                                 last_peer_norm.remove(&norm_id);
-                                known_peers.write().await.retain(|k, _| !k.eq_ignore_ascii_case(&norm_id));
-                                topology.write().await.retain(|n| n.is_self || !n.id.eq_ignore_ascii_case(&norm_id));
+                                known_peers
+                                    .write()
+                                    .await
+                                    .retain(|k, _| !k.eq_ignore_ascii_case(&norm_id));
+                                topology
+                                    .write()
+                                    .await
+                                    .retain(|n| n.is_self || !n.id.eq_ignore_ascii_case(&norm_id));
                                 let _ = app.emit("peer-removed", packet.node_id.clone());
                                 let _ = app.emit_to(
                                     "overlay",

@@ -57,6 +57,7 @@ async fn start_service(
         state.room_active.clone(),
         state.known_peers.clone(),
         state.topology.clone(),
+        state.remote_session.clone(),
         state.real_screen_w.clone(),
         state.real_screen_h.clone(),
         state.inject_guard_ms.clone(),
