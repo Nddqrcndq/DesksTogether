@@ -1,13 +1,14 @@
 pub mod net;
 pub mod platform;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
 
 use crate::net::discovery;
+use crate::net::edge_router;
 use crate::net::protocol::{CursorPacket, LocalDeviceInfo, PointerEvent, ScreenNodeDto, PROTOCOL_VERSION};
 use crate::net::tcp;
 use crate::net::udp;
@@ -17,6 +18,10 @@ pub struct AppState {
     pub backend: Arc<dyn InputBackend>,
     pub room_active: Arc<AtomicBool>,
     pub stream_running: Arc<AtomicBool>,
+    pub remote_release_req: Arc<AtomicBool>,
+    pub remote_session: edge_router::SharedRemoteSession,
+    pub real_screen_w: Arc<AtomicU32>,
+    pub real_screen_h: Arc<AtomicU32>,
     pub topology: Arc<RwLock<Vec<ScreenNodeDto>>>,
     pub known_peers: Arc<RwLock<HashMap<String, String>>>,
     pub local_info: LocalDeviceInfo,
@@ -50,6 +55,8 @@ async fn start_service(
         udp_port,
         state.room_active.clone(),
         state.known_peers.clone(),
+        state.real_screen_w.clone(),
+        state.real_screen_h.clone(),
     )
     .await
     {
@@ -60,6 +67,8 @@ async fn start_service(
     if let Err(err) = tcp::start_tcp_listener(
         app.clone(),
         state.topology.clone(),
+        state.local_info.id.clone(),
+        state.local_info.ip.clone(),
         tcp_port,
         state.room_active.clone(),
     )
@@ -70,7 +79,7 @@ async fn start_service(
     }
 
     if let Err(err) = discovery::start_mdns(
-        app,
+        app.clone(),
         state.local_info.clone(),
         udp_port,
         state.room_active.clone(),
@@ -79,6 +88,20 @@ async fn start_service(
         state.room_active.store(false, Ordering::Relaxed);
         return Err(err);
     }
+
+    edge_router::spawn_edge_router(
+        app,
+        state.backend.clone(),
+        state.topology.clone(),
+        state.known_peers.clone(),
+        state.remote_session.clone(),
+        state.local_info.clone(),
+        udp_port,
+        state.room_active.clone(),
+        state.remote_release_req.clone(),
+        state.real_screen_w.clone(),
+        state.real_screen_h.clone(),
+    );
 
     Ok(())
 }
@@ -115,6 +138,11 @@ async fn stop_service(app: AppHandle, state: State<'_, AppState>) -> Result<(), 
     broadcast_goodbye(&state).await;
     state.room_active.store(false, Ordering::Relaxed);
     state.stream_running.store(false, Ordering::Relaxed);
+    state.remote_release_req.store(true, Ordering::Relaxed);
+    let _ = app.emit_to("overlay", "local-cursor-hidden", false);
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.set_ignore_cursor_events(true);
+    }
     let _ = app.emit_to("overlay", "remote-cursor-clear", Option::<String>::None);
     Ok(())
 }
@@ -165,6 +193,74 @@ fn stop_cursor_stream(state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn release_remote_control(state: State<'_, AppState>) {
+    state.remote_release_req.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn send_remote_move_delta(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dx: f32,
+    dy: f32,
+) -> Result<(), String> {
+    edge_router::step_remote_move(
+        &app,
+        &state.topology,
+        &state.remote_session,
+        &state.local_info,
+        &state.remote_release_req,
+        45454,
+        dx,
+        dy,
+    )
+    .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_remote_click(
+    state: State<'_, AppState>,
+    button: u8,
+    pressed: bool,
+) -> Result<(), String> {
+    let target_addr = {
+        let guard = state.remote_session.read().await;
+        guard.as_ref().map(|r| r.target_addr.clone())
+    };
+    if let Some(addr) = target_addr {
+        let ev = if pressed {
+            PointerEvent::ButtonDown { button }
+        } else {
+            PointerEvent::ButtonUp { button }
+        };
+        edge_router::send_event(&addr, &state.local_info, ev).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_remote_key(
+    state: State<'_, AppState>,
+    keycode: u32,
+    pressed: bool,
+) -> Result<(), String> {
+    let target_addr = {
+        let guard = state.remote_session.read().await;
+        guard.as_ref().map(|r| r.target_addr.clone())
+    };
+    if let Some(addr) = target_addr {
+        let ev = if pressed {
+            PointerEvent::KeyPress { keycode }
+        } else {
+            PointerEvent::KeyRelease { keycode }
+        };
+        edge_router::send_event(&addr, &state.local_info, ev).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn send_test_cursor(
     state: State<'_, AppState>,
     target_addr: String,
@@ -187,8 +283,9 @@ async fn update_topology(
     state: State<'_, AppState>,
     nodes: Vec<ScreenNodeDto>,
 ) -> Result<usize, String> {
-    *state.topology.write().await = nodes.clone();
-    let sent = tcp::broadcast_topology(&nodes, 45455).await;
+    let normalized = tcp::normalize_topology(nodes, &state.local_info.id, &state.local_info.ip);
+    *state.topology.write().await = normalized.clone();
+    let sent = tcp::broadcast_topology(&normalized, 45455).await;
     Ok(sent)
 }
 
@@ -221,6 +318,10 @@ pub fn run() {
 
     let room_active = Arc::new(AtomicBool::new(false));
     let stream_running = Arc::new(AtomicBool::new(false));
+    let remote_release_req = Arc::new(AtomicBool::new(false));
+    let remote_session: edge_router::SharedRemoteSession = Arc::new(RwLock::new(None));
+    let real_screen_w = Arc::new(AtomicU32::new(width));
+    let real_screen_h = Arc::new(AtomicU32::new(height));
     let topology = Arc::new(RwLock::new(Vec::new()));
     let known_peers = Arc::new(RwLock::new(HashMap::new()));
 
@@ -229,6 +330,10 @@ pub fn run() {
             backend,
             room_active,
             stream_running,
+            remote_release_req,
+            remote_session,
+            real_screen_w: real_screen_w.clone(),
+            real_screen_h: real_screen_h.clone(),
             topology,
             known_peers,
             local_info,
@@ -247,8 +352,11 @@ pub fn run() {
                     // bıraktığı için fullscreen yerine sınır çerçevesiz tam ekran boyutlandırma kullanılır.
                     let _ = ov.set_decorations(false);
                     if let Ok(Some(monitor)) = ov.primary_monitor() {
+                        let size = *monitor.size();
+                        real_screen_w.store(size.width.max(1), Ordering::Relaxed);
+                        real_screen_h.store(size.height.max(1), Ordering::Relaxed);
                         let _ = ov.set_position(*monitor.position());
-                        let _ = ov.set_size(*monitor.size());
+                        let _ = ov.set_size(size);
                     }
                     let _ = ov.set_always_on_top(true);
                     if let Err(err) = ov.set_ignore_cursor_events(true) {
@@ -280,6 +388,10 @@ pub fn run() {
             start_mdns_service,
             start_cursor_stream,
             stop_cursor_stream,
+            release_remote_control,
+            send_remote_move_delta,
+            send_remote_click,
+            send_remote_key,
             send_test_cursor,
             update_topology
         ])

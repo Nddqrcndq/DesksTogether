@@ -20,6 +20,8 @@ export interface RemoteCursor {
   color: string;
   x: number;
   y: number;
+  nx?: number;
+  ny?: number;
 }
 
 export interface BackendStatus {

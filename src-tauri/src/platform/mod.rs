@@ -33,6 +33,23 @@ pub trait InputBackend: Send + Sync {
     fn get_cursor_pos(&self) -> Result<(i32, i32), PlatformError>;
     fn inject_move(&self, x: i32, y: i32) -> Result<(), PlatformError>;
     fn inject_click(&self, button: u8, pressed: bool) -> Result<(), PlatformError>;
+    fn inject_key(&self, _keycode: u32, _pressed: bool) -> Result<(), PlatformError> {
+        Ok(())
+    }
+    fn warp_cursor(&self, x: i32, y: i32) -> Result<(), PlatformError> {
+        self.inject_move(x, y)
+    }
+    /// Returns raw accumulated physical mouse deltas if supported (e.g. Wayland evdev).
+    /// When `Some`, the edge router uses pure deltas with zero warping (zero drift).
+    fn take_delta(&self) -> Option<(i32, i32)> {
+        None
+    }
+    /// Atomically delivers a click at `(x, y)` and restores the host cursor position
+    /// where the OS allows querying it (Windows & X11), keeping independent cursors undisturbed.
+    fn click_at(&self, x: i32, y: i32, button: u8, pressed: bool) -> Result<(), PlatformError> {
+        self.inject_move(x, y)?;
+        self.inject_click(button, pressed)
+    }
 }
 
 pub fn detect_backend() -> Box<dyn InputBackend> {
